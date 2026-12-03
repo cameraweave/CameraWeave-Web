@@ -1,6 +1,6 @@
 {
   "name": "camweave-web",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "description": "Self-hosted multi-camera viewer for CameraWeave",
   "type": "module",
   "license": "MIT",

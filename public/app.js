@@ -1,9 +1,13 @@
 const $ = id => document.getElementById(id);
-let cameras = [], page = 0, focused = null, streams = [], state = null, isoEdited = false, pending = false;
+let cameras = [], page = 0, focused = null, streams = [], state = null, isoEdited = false, settingsEdited = false, pending = false;
 async function api(path, method = 'GET', data) {
-  const response = await fetch('/api/' + path, {method, headers: {'Content-Type':'application/json', 'X-Camweave-Control':'1'}, body: data === undefined ? undefined : JSON.stringify(data), signal: AbortSignal.timeout(15000)});
+  const sdp = typeof data === 'string';
+  const response = await fetch('/api/' + path, {method,
+    headers: {'Content-Type': sdp ? 'application/sdp' : 'application/json', 'X-Camweave-Control': '1'},
+    body: sdp ? data : JSON.stringify(data), signal: AbortSignal.timeout(sdp ? 20000 : 15000)});
+
   const result = await response.json();
-  if (!response.ok) { if (response.status === 401 && path !== 'login') signedOut(); throw Error(result.error || 'Request failed.'); }
+  if (!response.ok) { if (response.status === 401 && path !== 'login') signedOut(); throw Object.assign(Error(result.error || 'Request failed.'), {status: response.status}); }
   return result;
 }
 function signedOut() { stopStreams(); cameras=[]; focused=null; document.querySelectorAll('dialog[open]').forEach(d=>d.close()); $('library').hidden=true; $('login').hidden=false; $('logout').hidden=true; }
@@ -11,20 +15,14 @@ async function load() {
   cameras = await api('cameras'); $('login').hidden=true; $('library').hidden=false; $('logout').hidden=false;
   page=Math.min(page,Math.max(0,Math.ceil(cameras.length/4)-1)); render();
 }
-function stopStreams() { streams.forEach(s=>{clearTimeout(s.timer); s.image.removeAttribute('src'); s.image.remove();}); streams=[]; }
+function stopStreams() { streams.forEach(stop => stop()); streams = []; }
 function feed(camera, element) {
-  const image=document.createElement('img'); image.alt=camera.name+' live view';
-  const overlay=document.createElement('span'); overlay.className='overlay'; overlay.textContent='Connecting…'; element.append(image,overlay);
-  const record={image,timer:null}; streams.push(record);
-  const start=()=>{
-    if(document.hidden || !streams.includes(record)) return;
-    overlay.hidden=false; overlay.textContent='Connecting…';
-    image.src=`/api/cameras/${camera.id}/stream?t=${Date.now()}`;
-    clearTimeout(record.timer); record.timer=setTimeout(start,55000);
-  };
-  image.onload=()=>{overlay.hidden=true;};
-  image.onerror=()=>{overlay.hidden=false;overlay.textContent='Reconnecting — check the camera and server network';clearTimeout(record.timer);record.timer=setTimeout(start,4000);};
-  start();
+  streams.push(cameraFeed(camera, element, data => {
+    if (focused?.id !== camera.id || pending) return;
+    showState(data, state === null);
+    $('settings').hidden = false;
+    $('detail-status').textContent = camera.host;
+  }));
 }
 function render() {
   stopStreams(); $('grid').replaceChildren(); $('pages').replaceChildren();
@@ -41,31 +39,81 @@ function render() {
 function validExposure(e) {return e && [e.iso,e.selectedISO,e.minimum,e.maximum,e.seconds].every(Number.isFinite)&&e.minimum>=1&&e.maximum>=e.minimum&&e.maximum<=10000000&&e.iso>0&&e.iso<=10000000;}
 function selectedISO() {const e=state.exposure;return Math.min(e.maximum,Math.max(e.minimum,Math.round(e.minimum*Math.pow(e.maximum/e.minimum,Number($('iso').value)))));}
 function isoUI() {$('iso-label').hidden=$('mode').value==='auto';if(state&&validExposure(state.exposure))$('iso-value').textContent=selectedISO();}
+function setOptions(select, choices, wanted, label) {
+  const options = choices.map(value => new Option(label(value), String(value)));
+  const previous = Array.from(select.options);
+  if (options.length !== previous.length || options.some((opt, i) => opt.value !== previous[i].value || opt.text !== previous[i].text)) {
+    select.replaceChildren(...options);
+  }
+  select.value = String(choices.includes(wanted) ? wanted : choices[0] ?? '');
+}
+function cameraChoices(data, draft) {
+  const lens = $('lens'), quality = $('quality'), fps = $('fps');
+  const wantedQuality = draft ? Number(quality.value) : data.quality;
+  const wantedFPS = draft ? Number(fps.value) : data.fps;
+  const lenses = Object.keys(data.lenses ?? {});
+  setOptions(lens, lenses, draft ? lens.value : data.lens, key =>
+    data.lenses[key].camera?.name || (key === 'rear' ? 'Rear camera' : key === 'front' ? 'Front camera' : key));
+  $('lens-label').hidden = !lenses.length;
+  const capabilities = data.lenses?.[lens.value] ?? data.capabilities;
+  // Older cameras only report rates for the active quality.
+  const rates = capabilities?.frameRatesByQuality ?? {[data.quality]: data.supportedFPS ?? [data.fps]};
+  const available = Object.keys(rates).filter(q => rates[q].length).map(Number).sort((a, b) => a - b);
+  const preferred = (values, target) => values.filter(n => n <= target).at(-1) ?? values[0];
+  setOptions(quality, available, preferred(available, wantedQuality), n => n === 2160 ? '4K' : n + 'p');
+  const validRates = rates[quality.value] ?? [];
+  setOptions(fps, validRates, preferred(validRates, wantedFPS), n => n + ' FPS');
+}
+function updateControlAccess() {
+  const off = state.streaming === false, locked = state.remoteControlsAllowed === false;
+  const disabled = pending || off || locked;
+  for (const id of ['quality', 'fps', 'lens', 'mode', 'iso', 'apply']) $(id).disabled = disabled;
+  $('apply').disabled ||= !$('quality').value || !$('fps').value;
+  const e = state.exposure;
+  $('iso').disabled ||= !validExposure(e) || !e.supported || e.minimum === e.maximum;
+  $('control-state').textContent = off ? 'Camera streaming is off.' : locked ? 'Remote controls are disabled on this camera.' : '';
+}
 function showState(data, initialize) {
-  state=data;if(initialize){$('quality').value=data.quality;$('fps').value=data.fps;isoEdited=false;}
+  state = data;
+  if (initialize) { settingsEdited = false; isoEdited = false; }
+  cameraChoices(data, settingsEdited);
   const valid=validExposure(data.exposure);$('iso-controls').hidden=!valid;$('iso-unavailable').hidden=!!valid;
   if(valid){const e=data.exposure;$('mode').options[1].disabled=!e.supported;
-    if(initialize){$('mode').value=e.automatic?'auto':'manual';const iso=e.automatic?e.iso:e.selectedISO;$('iso').value=e.maximum===e.minimum?0:Math.log(Math.min(e.maximum,Math.max(e.minimum,iso))/e.minimum)/Math.log(e.maximum/e.minimum);}
+    if(!isoEdited){$('mode').value=e.automatic?'auto':'manual';const iso=e.automatic?e.iso:e.selectedISO;$('iso').value=e.maximum===e.minimum?0:Math.log(Math.min(e.maximum,Math.max(e.minimum,iso))/e.minimum)/Math.log(e.maximum/e.minimum);}
     $('iso').disabled=!e.supported||e.minimum===e.maximum;$('exposure-reading').textContent=`Actual ISO ${Math.round(e.iso)} · ${(e.seconds*1000).toFixed(1)} ms · Range ${Math.round(e.minimum)}–${Math.round(e.maximum)}`;isoUI();}
+  updateControlAccess();
 }
-async function openCamera(camera) {
+function openCamera(camera) {
   focused=camera;state=null;isoEdited=false;stopStreams();$('detail-name').textContent=camera.name;$('detail-feed').replaceChildren();$('apply-result').textContent='';$('detail-status').textContent='Connecting…';$('settings').hidden=true;$('detail').showModal();feed(camera,$('detail-feed'));
-  try{const data=await api(`cameras/${camera.id}/status`);if(focused?.id!==camera.id)return;showState(data,true);$('settings').hidden=false;$('detail-status').textContent=camera.host;}catch(e){$('detail-status').textContent=e.message;}
 }
 async function confirmSettings(id, matches) {
   for(let i=0;i<10;i++){await new Promise(r=>setTimeout(r,750));const data=await api(`cameras/${id}/status`);if(matches(data))return data;}
   throw Error('Not confirmed. Your choices are kept — check the camera and try again.');
 }
 $('settings').onsubmit=async event=>{
-  event.preventDefault();if(pending||!state||!focused)return;const id=focused.id;
+  event.preventDefault();if(pending||!state||!focused||$('apply').disabled)return;const id=focused.id;
   const quality=Number($('quality').value),fps=Number($('fps').value),exposure=isoEdited?{mode:$('mode').value,iso:selectedISO()}:null;
-  pending=true;Array.from($('settings').elements).forEach(e=>e.disabled=true);$('apply-result').textContent='Applying settings…';
+  const lens = $('lens').value;
+  pending=true;updateControlAccess();$('apply-result').textContent='Applying settings…';
   try {
     let data=state;
-    if(data.quality!==quality||data.fps!==fps){await api(`cameras/${id}/settings`,'POST',{quality,fps});data=await confirmSettings(id,d=>d.quality===quality&&d.fps===fps);}
+    if (data.quality !== quality || data.fps !== fps || (lens && data.lens !== lens)) {
+      const settings = {quality, fps};
+      if (lens) settings.lens = lens;
+      await api(`cameras/${id}/settings`, 'POST', settings);
+      data = await confirmSettings(id, d => d.quality === quality && d.fps === fps && (!lens || d.lens === lens));
+    }
     if(exposure){if(!validExposure(data.exposure))throw Error('ISO is currently unavailable.');exposure.iso=Math.min(data.exposure.maximum,Math.max(data.exposure.minimum,exposure.iso));await api(`cameras/${id}/exposure`,'POST',exposure);data=await confirmSettings(id,d=>validExposure(d.exposure)&&d.exposure.automatic===(exposure.mode==='auto')&&(exposure.mode==='auto'||Math.abs(d.exposure.iso-exposure.iso)<=Math.max(2,exposure.iso*.02)));}
     if(focused?.id===id){showState(data,true);$('apply-result').textContent='Settings applied.';}
-  }catch(e){$('apply-result').textContent=e.message;}finally{pending=false;Array.from($('settings').elements).forEach(e=>e.disabled=false);if(state)isoUI();}
+  }catch(e){
+    if (e.status === 403 && state) state.remoteControlsAllowed = false;
+    $('apply-result').textContent=e.message;
+  }finally{pending=false;if(state)updateControlAccess();}
+};
+for (const id of ['lens', 'quality', 'fps']) $(id).onchange = () => {
+  settingsEdited = true;
+  cameraChoices(state, true);
+  updateControlAccess();
 };
 $('mode').onchange=()=>{isoEdited=true;if($('mode').value==='manual'&&state?.exposure?.automatic){const e=state.exposure;$('iso').value=e.maximum===e.minimum?0:Math.log(Math.min(e.maximum,Math.max(e.minimum,e.iso))/e.minimum)/Math.log(e.maximum/e.minimum);}isoUI();};
 $('iso').oninput=()=>{isoEdited=true;isoUI();};
@@ -79,5 +127,8 @@ $('detail').addEventListener('close',()=>{focused=null;stopStreams();if(!$('libr
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if(b.dataset.close==='detail'&&pending)return;$(b.dataset.close).close();});
 $('help-button').onclick=()=>$('help').showModal();
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stopStreams();else if(focused){$('detail-feed').replaceChildren();feed(focused,$('detail-feed'));}else if(!$('library').hidden)render();});
-setInterval(async()=>{if(!focused||pending||document.hidden)return;const id=focused.id;try{const data=await api(`cameras/${id}/status`);if(focused?.id===id)showState(data,false);}catch(e){$('detail-status').textContent=e.message;}},5000);
+window.addEventListener('pagehide', stopStreams);
+window.addEventListener('pageshow', event => {
+  if (event.persisted && !document.hidden) document.dispatchEvent(new Event('visibilitychange'));
+});
 load().catch(()=>{});

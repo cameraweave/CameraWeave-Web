@@ -16,17 +16,44 @@ test('viewing links and metadata destinations are constrained',()=>{
 test('authenticated camera lifecycle, controls, streams and boundaries',async t=>{
   const directory=await mkdtemp(join(tmpdir(),'camweave-web-'));
   let quality=720,fps=10,iso=80,automatic=true,redirect=false,requests=0;
-  const fixture=http.createServer((req,res)=>{
+  const rear = {frameRatesByQuality: {720:[5,10,30,60], 1080:[5,30], 2160:[5,10,15]}};
+  const front = {frameRatesByQuality: {720:[10,30], 1080:[5,30]}, camera:{name:'Front',width:1920,height:1080,maximumFPS:30}};
+  const lenses = {rear,front,external:{frameRatesByQuality:{1440:[25,50]}}};
+  let lens = 'rear', codecAccepted = true;
+  const peers = new Set();
+  const fixture=http.createServer(async (req,res)=>{
     requests++;const u=new URL(req.url,'http://fixture');
     if(redirect){res.writeHead(302,{Location:'http://169.254.169.254/'});return res.end();}
+    if (u.pathname.endsWith('/webrtc')) {
+      if (req.method === 'DELETE') {
+        assert.ok(peers.delete(u.searchParams.get('peer')));
+        res.writeHead(204); return res.end();
+      }
+      assert.equal(req.method, 'POST');
+      assert.equal(req.headers['content-type'], 'application/sdp');
+      let sdp = '';
+      for await (const chunk of req) sdp += chunk;
+      assert.equal(Number(req.headers['content-length']), Buffer.byteLength(sdp));
+      assert.match(sdp, /H265/);
+      if (!codecAccepted) { res.writeHead(415); return res.end(); }
+      const id = crypto.randomUUID();
+      peers.add(id);
+      res.writeHead(200, {'Content-Type':'application/json'});
+      return res.end(JSON.stringify({id,sdp}));
+    }
     if(u.pathname.endsWith('/stream')){res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=frame'});return res.end('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n');}
     if(req.method==='POST'){
       assert.equal(req.headers['x-camera-control'],'1');
-      if(u.pathname.endsWith('/settings')){quality=Number(u.searchParams.get('quality'));fps=Number(u.searchParams.get('fps'));}
+      if(u.pathname.endsWith('/settings')){
+        const target = u.searchParams.get('lens') ?? lens;
+        const q = Number(u.searchParams.get('quality')), f = Number(u.searchParams.get('fps'));
+        if (!lenses[target]?.frameRatesByQuality[q]?.includes(f)) { res.writeHead(400); return res.end(); }
+        lens = target; quality = q; fps = f;
+      }
       else {automatic=u.searchParams.get('mode')==='auto';iso=automatic?80:Number(u.searchParams.get('iso'));}
       res.writeHead(202);return res.end();
     }
-    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,privateField:'never-forward',exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
   });
   await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
   const base='http://127.0.0.1:18087', password='test-password-not-for-production';
@@ -49,6 +76,42 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   assert.equal((await call(`/api/cameras/${id}/settings`,'POST',{quality:1080,fps:5})).status,202);
   assert.equal((await call(`/api/cameras/${id}/exposure`,'POST',{mode:'manual',iso:1200})).status,202);
   status=await (await call(`/api/cameras/${id}/status`)).json();assert.equal(status.quality,1080);assert.equal(status.fps,5);assert.equal(status.exposure.iso,1200);assert.equal(status.exposure.seconds,1/120);
+  assert.deepEqual(status.lenses, lenses);
+  assert.deepEqual(status.capabilities, rear);
+  assert.equal(status.browserVideo, 'hevc');
+  const basePath = '/api/cameras/' + id;
+  assert.equal((await call(basePath+'/settings','POST',{lens:'external',quality:1440,fps:25})).status,202);
+  assert.deepEqual((await (await call(basePath+'/status')).json()).supportedFPS,[25,50]);
+  assert.equal((await call(basePath+'/settings','POST',{lens:'front',quality:2160,fps:10})).status,400);
+  assert.equal((await call(basePath+'/settings','POST',{lens:'front',quality:1080,fps:30})).status,202);
+  status=await (await call(basePath+'/status')).json();
+  assert.equal(status.lens,'front'); assert.deepEqual(status.capabilities,front); assert.deepEqual(status.supportedFPS,[5,30]);
+  assert.equal((await call(basePath+'/settings','POST',{lens:'rear',quality:2160,fps:15})).status,202);
+  status=await (await call(basePath+'/status')).json();
+  assert.equal(status.quality,2160); assert.equal(status.nativeStreamAvailable,false);
+
+  const offer = 'v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\na=rtpmap:96 H265/90000\r\n';
+  const sendOffer = () => fetch(base+basePath+'/webrtc',{method:'POST',headers:{
+    Origin:base,Cookie:cookie,'X-Camweave-Control':'1','Content-Type':'application/sdp'},body:offer});
+  codecAccepted=false;
+  assert.equal((await sendOffer()).status,415);
+  codecAccepted=true;
+  const active = [];
+  for (let n=0;n<4;n++) {
+    const result=await sendOffer(); assert.equal(result.status,200);
+    const answer=await result.json(); assert.equal(answer.sdp,offer); active.push(answer.id);
+  }
+  assert.equal((await sendOffer()).status,429);
+  assert.equal((await call(basePath+'/stream')).status,429);
+  assert.equal((await call(basePath+'/status?peer='+active[0])).status,200);
+  const ownerCookie=cookie;
+  cookie=(await call('/api/login','POST',{password})).headers.get('set-cookie').split(';')[0];
+  assert.equal((await call(basePath+'/webrtc?peer='+active[0],'DELETE')).status,410);
+  cookie=ownerCookie;
+  for (const key of active) assert.equal((await call(basePath+'/webrtc?peer='+key,'DELETE')).status,204);
+  assert.equal(peers.size,0);
+  assert.equal((await call(basePath+'/status?peer='+active[0])).status,410);
+  assert.equal((await call(basePath+'/settings','POST',{lens:'rear',quality:1080,fps:5})).status,202);
   response=await call(`/api/cameras/${id}/stream`);assert.equal(response.status,200);assert.match(response.headers.get('content-type'),/multipart/);assert.match(await response.text(),/Content-Length: 4/);
   assert.equal((await call(`/api/cameras/${id}/settings`,'POST',{quality:999,fps:5})).status,400);
   assert.equal((await call(`/api/cameras/${id}/exposure`,'POST',{mode:'manual',iso:-1})).status,400);

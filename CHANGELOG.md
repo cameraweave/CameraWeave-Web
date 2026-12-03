@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0 — 2026-12-03
+
+- Choose a lens, resolution and frame rate from the camera’s reported capabilities. The viewer confirms changes by reading them back from the camera.
+- Watch 4K HEVC video over WebRTC in the grid or single-camera view. Unsupported browsers display a playback message without switching codecs or reducing the camera resolution.
+- WebRTC signaling goes through the Docker server. Media travels directly between the browser and camera over the LAN or VPN.
+
 ## 1.0.2 — 2026-11-05
 
 - Rebrand as CameraWeave Web, matching CameraWeave and CameraWeave Viewer.

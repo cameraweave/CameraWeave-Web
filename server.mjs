@@ -28,11 +28,51 @@ export function blockedAddress(ip) {
   const [a, b] = ip.split('.').map(Number);
   return a === 0 || a === 169 && b === 254 || a >= 224 || ip === '100.100.100.200';
 }
+const validVideoNumber = value => Number.isSafeInteger(value) && value > 0;
+const validLens = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(value);
+function advertisedRates(rates) {
+  return [...new Set(rates.filter(validVideoNumber))].sort((a, b) => a - b);
+}
+const peerID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function pick(object, fields) {
+  return Object.fromEntries(fields.filter(key => object?.[key] !== undefined).map(key => [key, object[key]]));
+}
+function capabilities(value) {
+  const frameRatesByQuality = {};
+  for (const [quality, rates] of Object.entries(value?.frameRatesByQuality ?? {})) {
+    if (String(Number(quality)) === quality && validVideoNumber(Number(quality)) && Array.isArray(rates)) {
+      frameRatesByQuality[quality] = advertisedRates(rates);
+    }
+  }
+  const result = {frameRatesByQuality};
+  if (value?.camera) result.camera = pick(value.camera, ['name', 'width', 'height', 'maximumFPS']);
+  return result;
+}
+function cameraStatus(data) {
+  const status = pick(data, ['streaming', 'quality', 'fps', 'remoteControlsAllowed', 'session', 'viewers',
+    'frames', 'frameAge', 'browserVideo', 'nativeStreamAvailable', 'lens']);
+  if (Array.isArray(data.supportedFPS)) status.supportedFPS = advertisedRates(data.supportedFPS);
+  if (data.capabilities) status.capabilities = capabilities(data.capabilities);
+  if (data.lenses) status.lenses = Object.fromEntries(Object.entries(data.lenses)
+    .filter(([key, value]) => validLens(key) && value?.frameRatesByQuality)
+    .map(([key, value]) => [key, capabilities(value)]));
+  if (data.exposure) status.exposure = pick(data.exposure, ['iso','selectedISO','minimum','maximum','seconds','automatic','supported']);
+  return status;
+}
+async function readLimited(stream, limit, error) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > limit) throw error;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
 async function body(req) {
   if (!(req.headers['content-type'] || '').startsWith('application/json')) throw fail(415, 'JSON required.');
-  let size = 0; const chunks = [];
-  for await (const chunk of req) { size += chunk.length; if (size > 8192) throw fail(413, 'Request too large.'); chunks.push(chunk); }
-  try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw fail(400, 'Invalid JSON.'); }
+  const bytes = await readLimited(req, 8192, fail(413, 'Request too large.'));
+  try { return JSON.parse(bytes.toString()); } catch { throw fail(400, 'Invalid JSON.'); }
 }
 export async function createApp(options) {
   const origin = new URL(options.publicURL).origin;
@@ -64,7 +104,7 @@ export async function createApp(options) {
     if (!s || s.expires < Date.now()) throw fail(401, 'Please sign in.');
     return [token, s];
   }
-  async function upstream(camera, endpoint, query, method, signal) {
+  async function upstream(camera, endpoint, query, method, signal, offer) {
     const u = new URL(endpoint, cameraURL(camera.url, hosts));
     u.search = new URLSearchParams(query || {}).toString();
     const hostname = u.hostname.replace(/^\[|\]$/g, '');
@@ -73,12 +113,54 @@ export async function createApp(options) {
     const target = addresses[0];
     return await new Promise((resolveResponse, reject) => {
       const request = (u.protocol === 'https:' ? https : http).request(u, {
-        method, signal, headers: {'X-Camera-Control': '1'},
+        method, signal, headers: offer ? {'Content-Type': 'application/sdp', 'Content-Length': offer.length} : {'X-Camera-Control': '1'},
         lookup: (_h, opts, cb) => opts.all ? cb(null, [target]) : cb(null, target.address, target.family)
       }, resolveResponse);
-      request.setTimeout(12000, () => request.destroy(Error('Camera timed out')));
-      request.once('error', reject); request.end();
+      request.setTimeout(offer ? 15000 : 12000, () => request.destroy(Error('Camera timed out')));
+      request.once('error', reject); request.end(offer);
     });
+  }
+  async function releaseCameraPeer(camera, id) {
+    const response = await upstream(camera, 'webrtc', {peer: id}, 'DELETE', AbortSignal.timeout(5000));
+    response.resume();
+  }
+  function closePeer(auth, peer) {
+    if (!auth.peers.delete(peer)) return;
+    peer.controller.abort();
+    if (peer.id) return releaseCameraPeer(peer.camera, peer.id).catch(() => {});
+  }
+  function closeSession(auth) {
+    for (const stream of auth.streams) stream.abort();
+    for (const peer of auth.peers) closePeer(auth, peer);
+  }
+  async function negotiate(req, res, camera, auth) {
+    if (req.headers['content-type'] !== 'application/sdp') throw fail(415, 'Expected a WebRTC offer.');
+    const offer = await readLimited(req, 16384, fail(413, 'WebRTC offer too large.'));
+    if (!offer.length) throw fail(400, 'Empty WebRTC offer.');
+    if (auth.expires <= Date.now()) throw fail(401, 'Please sign in.');
+    if (auth.streams.size + auth.peers.size >= 4) throw fail(429, 'Up to four live views per session.');
+    const peer = {key: randomUUID(), camera, controller: new AbortController(), lastSeen: Date.now()};
+    auth.peers.add(peer);
+    const cancelled = () => { if (!res.writableFinished) closePeer(auth, peer); };
+    res.once('close', cancelled);
+    try {
+      const signal = AbortSignal.any([peer.controller.signal, AbortSignal.timeout(15000)]);
+      const incoming = await upstream(camera, 'webrtc', null, 'POST', signal, offer);
+      if (incoming.statusCode !== 200) {
+        incoming.resume();
+        if (incoming.statusCode === 415) throw fail(415, 'HEVC is not supported.');
+        if (incoming.statusCode === 503) throw fail(503, 'Camera is offline or has no free video sessions.');
+        throw fail(502, 'Camera could not negotiate WebRTC.');
+      }
+      const answer = JSON.parse((await readLimited(incoming, 65536, fail(502, 'Camera answer too large.'))).toString());
+      if (!peerID.test(answer.id)) throw fail(502, 'Invalid camera session.');
+      peer.id = answer.id;
+      if (typeof answer.sdp !== 'string' || !answer.sdp) throw fail(502, 'Invalid camera answer.');
+      json(res, 200, {id: peer.key, sdp: answer.sdp});
+    } catch (error) {
+      closePeer(auth, peer);
+      throw error;
+    }
   }
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -89,7 +171,7 @@ export async function createApp(options) {
       const url = new URL(req.url, origin), path = url.pathname;
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) throw fail(405, 'Method not allowed.');
       if (req.method !== 'GET' && (req.headers.origin !== origin || req.headers['x-camweave-control'] !== '1')) throw fail(403, 'Same-origin request required.');
-      if (req.method === 'GET' && ['/', '/app.js', '/style.css', '/favicon.svg'].includes(path)) {
+      if (req.method === 'GET' && ['/', '/app.js', '/feed.js', '/style.css', '/favicon.svg'].includes(path)) {
         const asset = path === '/' ? 'index.html' : path.slice(1);
         res.setHeader('Content-Type', asset.endsWith('.html') ? 'text/html; charset=utf-8' : asset.endsWith('.js') ? 'text/javascript; charset=utf-8' : asset.endsWith('.svg') ? 'image/svg+xml' : 'text/css; charset=utf-8');
         return res.end(await readFile(resolve(root, 'public', asset)));
@@ -104,13 +186,13 @@ export async function createApp(options) {
         if (typeof input.password !== 'string' || input.password.length > 1024 || !timingSafeEqual(scryptSync(input.password, salt, 32), passwordHash)) throw fail(401, 'Incorrect password.');
         const token = randomBytes(32).toString('hex');
         if (sessions.size >= 32) throw fail(429, 'Too many sessions. Try again later.');
-        sessions.set(token, {expires: now + 12 * 3600000, streams: new Set()});
+        sessions.set(token, {expires: now + 12 * 3600000, streams: new Set(), peers: new Set()});
         res.setHeader('Set-Cookie', `camweave=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${origin.startsWith('https:') ? '; Secure' : ''}`);
         return json(res, 200, {ok: true});
       }
       const [token, auth] = session(req);
       if (path === '/api/logout' && req.method === 'POST') {
-        auth.streams.forEach(c => c.abort()); sessions.delete(token);
+        auth.expires = 0; closeSession(auth); sessions.delete(token);
         res.setHeader('Set-Cookie', 'camweave=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'); return json(res, 200, {ok: true});
       }
       if (path === '/api/cameras' && req.method === 'GET') return json(res, 200, cameras.map(({id, name, url}) => ({id, name, host: new URL(url).host})));
@@ -124,24 +206,42 @@ export async function createApp(options) {
           return [...current, {id, name: input.name.trim(), url}];
         }); return json(res, 201, {id});
       }
-      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure))?$/);
+      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|webrtc))?$/);
       if (!match) throw fail(404, 'Not found.');
       const camera = cameras.find(c => c.id === match[1]); if (!camera) throw fail(404, 'Camera not found.');
-      if (!match[2] && req.method === 'DELETE') { await mutate(current => current.filter(c => c.id !== camera.id)); return json(res, 200, {ok: true}); }
+      if (!match[2] && req.method === 'DELETE') {
+        await mutate(current => current.filter(c => c.id !== camera.id));
+        for (const s of sessions.values()) for (const peer of s.peers) if (peer.camera.id === camera.id) closePeer(s, peer);
+        return json(res, 200, {ok: true});
+      }
       const endpoint = match[2];
+      if (endpoint === 'webrtc' && req.method === 'POST') return await negotiate(req, res, camera, auth);
+      if ((endpoint === 'status' && url.searchParams.has('peer')) || (endpoint === 'webrtc' && req.method === 'DELETE')) {
+        const peer = [...auth.peers].find(p => p.key === url.searchParams.get('peer') && p.camera.id === camera.id);
+        if (!peer) throw fail(410, 'Video session ended.');
+        if (endpoint === 'webrtc') {
+          await closePeer(auth, peer);
+          res.writeHead(204); return res.end();
+        }
+        peer.lastSeen = Date.now();
+      }
       if (!(req.method === 'GET' && ['status', 'stream'].includes(endpoint) || req.method === 'POST' && ['settings', 'exposure'].includes(endpoint))) throw fail(405, 'Method not allowed.');
       let query;
       if (req.method === 'POST') {
         const input = await body(req);
         if (endpoint === 'settings') {
-          if (![720, 1080].includes(input.quality) || ![5, 10, 15].includes(input.fps)) throw fail(400, 'Invalid quality or frame rate.');
+          if (!validVideoNumber(input.quality) || !validVideoNumber(input.fps)) throw fail(400, 'Invalid quality or frame rate.');
           query = {quality: input.quality, fps: input.fps};
+          if (input.lens !== undefined) {
+            if (!validLens(input.lens)) throw fail(400, 'Invalid camera lens.');
+            query.lens = input.lens;
+          }
         } else {
           if (!['auto', 'manual'].includes(input.mode) || input.mode === 'manual' && (!Number.isFinite(input.iso) || input.iso <= 0 || input.iso > 10000000)) throw fail(400, 'Invalid ISO.');
           query = input.mode === 'auto' ? {mode: 'auto'} : {mode: 'manual', iso: input.iso};
         }
       }
-      if (endpoint === 'stream' && auth.streams.size >= 4) throw fail(429, 'Up to four live views per session.');
+      if (endpoint === 'stream' && auth.streams.size + auth.peers.size >= 4) throw fail(429, 'Up to four live views per session.');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), endpoint === 'stream' ? 60000 : 12000);
       if (endpoint === 'stream') auth.streams.add(controller);
@@ -149,7 +249,10 @@ export async function createApp(options) {
       try {
         const incoming = await upstream(camera, endpoint, query, req.method, controller.signal);
         if (incoming.statusCode !== (req.method === 'POST' ? 202 : 200)) {
-          incoming.destroy(); throw fail(502, 'Camera refused the request. Check its viewing link and connection.');
+          incoming.destroy();
+          if (req.method === 'POST' && incoming.statusCode === 403) throw fail(403, 'Remote controls disabled by camera.');
+          if (endpoint === 'settings' && incoming.statusCode === 400) throw fail(400, 'Camera does not support these settings.');
+          throw fail(502, 'Camera refused the request. Check its viewing link and connection.');
         }
         if (endpoint === 'stream') {
           const type = incoming.headers['content-type'] || '';
@@ -157,11 +260,9 @@ export async function createApp(options) {
           res.writeHead(200, {'Content-Type': type});
           await new Promise(done => { incoming.once('error', () => { res.destroy(); done(); }); incoming.once('end', done); res.once('close', done); incoming.pipe(res); });
         } else {
-          const chunks = []; let size = 0;
-          for await (const chunk of incoming) { size += chunk.length; if (size > 65536) { incoming.destroy(); throw fail(502, 'Camera response too large.'); } chunks.push(chunk); }
-          const data = endpoint === 'status' ? JSON.parse(Buffer.concat(chunks).toString()) : {};
-          // Forward only documented fields, never arbitrary camera response content.
-          json(res, req.method === 'POST' ? 202 : 200, endpoint === 'status' ? {quality: data.quality, fps: data.fps, exposure: data.exposure} : {accepted: true});
+          const bytes = await readLimited(incoming, 65536, fail(502, 'Camera response too large.'));
+          if (endpoint === 'status') json(res, 200, cameraStatus(JSON.parse(bytes.toString())));
+          else json(res, 202, {accepted: true});
         }
       } finally { clearTimeout(timer); auth.streams.delete(controller); controller.abort(); }
     } catch (e) {
@@ -171,10 +272,13 @@ export async function createApp(options) {
   });
   server.requestTimeout = 15000; server.headersTimeout = 10000;
   const cleanup = setInterval(() => {
-    for (const [key, value] of sessions) if (value.expires < Date.now()) { value.streams.forEach(c => c.abort()); sessions.delete(key); }
+    for (const [key, value] of sessions) {
+      if (value.expires < Date.now()) { closeSession(value); sessions.delete(key); }
+      else for (const peer of value.peers) if (Date.now() - peer.lastSeen > 60000) closePeer(value, peer);
+    }
     for (const [key, value] of attempts) if (value.until < Date.now()) attempts.delete(key);
   }, 30000); cleanup.unref();
-  server.on('close', () => { clearInterval(cleanup); sessions.forEach(s => s.streams.forEach(c => c.abort())); });
+  server.on('close', () => { clearInterval(cleanup); sessions.forEach(closeSession); });
   return server;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

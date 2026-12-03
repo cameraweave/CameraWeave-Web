@@ -2,26 +2,27 @@
 
 **See your CameraWeave cameras together, from a browser on your computer or phone.**
 
-A free, MIT-licensed, self-hosted companion to CameraWeave. Save multiple cameras, view four live feeds at once, and open a camera to adjust quality, frame rate and ISO with one **Apply settings** button. No cloud account, subscription, analytics or external frontend assets. This is a viewer, not camera capture software or a recorder.
+A free, MIT-licensed, self-hosted companion to CameraWeave. Save multiple cameras, view four live feeds at once, and open a camera to select a lens, quality, frame rate and ISO with one **Apply settings** button. No cloud account, subscription, analytics or external frontend assets. This is a viewer, not camera capture software or a recorder.
 
 ## What you need
 
 - A CameraWeave running on each camera device (camera build 9+ for ISO controls).
 - A computer or VPS running Docker Compose (recommended), or Node.js 24+.
 - Camera viewing links, including their access codes.
-- A network path **from the server to every camera**, and **from your browser to the server**.
+- Network access from the server to each camera and from the browser to the server. HEVC playback also needs a private LAN or VPN route from the browser to the camera for WebRTC media.
+- For 4K, use an iOS camera lens that reports 2160p and a current browser/device with WebRTC H.265 decoding. The lens, quality and FPS menus reflect the camera’s status. A browser without HEVC shows a playback message; it never switches codecs or lowers the camera resolution.
 
-Keep the iPhone camera app open in the foreground. Locking the phone or backgrounding it pauses capture. Four feeds per signed-in session are supported; each camera also has its own viewer limit. Video bandwidth passes through your server, so VPS data-transfer charges may apply. There is no recording, playback, motion detection or notification feature in this release.
+Keep the iPhone camera app open in the foreground. Locking the phone or backgrounding it pauses capture. Four feeds per signed-in session are supported; each camera also has its own viewer limit. HEVC media travels directly between the camera and the browser. Older MJPEG cameras send video through the server. There is no recording, playback, motion detection or notification feature in this release.
 
 ## Recommended: Docker Compose
 
-Prebuilt images are published at `ghcr.io/camweave-project/camweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.0.2`; no local build or Node.js installation is needed.
+Prebuilt images are published at `ghcr.io/camweave-project/camweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.1.0`; no local build or Node.js installation is needed.
 
 ```sh
 mkdir camweave-web
 cd camweave-web
-curl -fsSLO https://raw.githubusercontent.com/camweave-project/camweave-web/v1.0.2/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/camweave-project/camweave-web/v1.0.2/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/camweave-project/camweave-web/v1.1.0/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/camweave-project/camweave-web/v1.1.0/.env.example -o .env
 ```
 
 Edit `.env` before starting:
@@ -99,13 +100,13 @@ See [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) and t
 
 **On a VPS:** install your choice of private-network software on the VPS, camera devices and viewing devices. Join the same permitted private network, and add the cameras by their private DNS names or IP addresses. A VPS cannot reach a home `192.168.x.x` address unless you explicitly provide routing, such as a VPN subnet router. No CameraWeave-hosted relay is involved.
 
-For a VPS, follow the same five Tailscale steps above, using the VPS wherever the instructions say “your computer”. Keep port 8080 closed in the cloud firewall. Allow only the necessary viewer → server and server → camera connections in your private-network policy.
+For a VPS, follow the same five Tailscale steps above, using the VPS wherever the instructions say “your computer”. Keep port 8080 closed in the cloud firewall. Allow the viewer to reach the server, the server to reach the camera, and the viewer to reach the camera for WebRTC media.
 
-Tailscale is optional. WireGuard, ZeroTier, NetBird or another private network can work when DNS, routing and access rules provide both paths. CameraWeave does not configure those networks for you. Reverse proxies must preserve the original `Host` and `Origin`, support streaming without buffering, and use a timeout longer than 60 seconds.
+Tailscale is optional. WireGuard, ZeroTier, NetBird or another private network can work when DNS, routing and access rules provide the required paths. CameraWeave does not configure those networks for you. Reverse proxies must preserve the original `Host` and `Origin`, support streaming without buffering, and use a timeout longer than 60 seconds.
 
 ## Security and privacy
 
-- The **server is trusted**: it relays video and stores camera links (including access codes) in `data/cameras.json`, with owner-only file permissions. Its administrator and anyone with its server password can view and control all saved cameras. There are no separate user roles.
+- The **server is trusted**: it handles WebRTC signaling, relays older MJPEG feeds and stores camera links (including access codes) in `data/cameras.json`, with owner-only file permissions. Its administrator and anyone with its server password can view and control all saved cameras. There are no separate user roles.
 - Storage is not encrypted at rest. Protect the machine, disks, data directory, Docker volume and backups. Never commit `.env`, camera data or access codes to Git. Use long random camera codes, even though camera software permits shorter ones.
 - Login is required for every feed, status and control request. Sessions use HttpOnly/SameSite cookies and expire after 12 hours. HTTPS origins also use Secure cookies. Restart to revoke all sessions; rotate the server password in `.env` and restart if compromised.
 - Requests are limited to configured camera hosts and documented endpoints. Redirects are refused; link-local/metadata destinations are blocked; HTTPS camera certificates are checked. Do not allow untrusted people to change `CAMERA_HOSTS`.
@@ -116,7 +117,7 @@ Tailscale is optional. WireGuard, ZeroTier, NetBird or another private network c
 
 `npm test` runs real HTTP integration tests for authentication, CSRF/Host checks, camera persistence, proxy controls, live multipart forwarding, URL restrictions, redirection rejection and logout. `node --check public/app.js` checks browser-script syntax.
 
-The app deliberately uses same-origin proxying: browsers do not need to contact each private camera directly, and camera access codes do not appear in browser image URLs. This avoids camera CORS and HTTPS mixed-content issues while making the server part of the trusted path.
+Status, controls and SDP signaling use the authenticated same-origin proxy. Camera access codes stay on the server. For HEVC, ICE uses direct private-network candidates with no public STUN or TURN service. An unreachable media path produces a connection message.
 
 ## Configuration
 
