@@ -18,7 +18,7 @@ for (const quality of [1080, 2160]) {
       }
     };
     const context = vm.createContext({
-      document,
+      document, AbortController,
       RTCRtpReceiver: {getCapabilities: () => ({codecs:[{mimeType:'video/VP8'}]})},
       api: async path => {
         requests.push(path);

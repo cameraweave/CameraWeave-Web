@@ -1,5 +1,7 @@
 import http from 'node:http';
 import https from 'node:https';
+import {WebSocketServer} from 'ws';
+import {getMultipartBoundary, parseMultipartStream} from '@mjackson/multipart-parser/node';
 import {lookup} from 'node:dns/promises';
 import {isIP} from 'node:net';
 import {randomBytes, randomUUID, scryptSync, timingSafeEqual} from 'node:crypto';
@@ -130,7 +132,7 @@ export async function createApp(options) {
     if (peer.id) return releaseCameraPeer(peer.camera, peer.id).catch(() => {});
   }
   function closeSession(auth) {
-    for (const stream of auth.streams) stream.abort();
+    for (const stream of auth.streams.keys()) stream.abort();
     for (const peer of auth.peers) closePeer(auth, peer);
   }
   async function negotiate(req, res, camera, auth) {
@@ -138,7 +140,6 @@ export async function createApp(options) {
     const offer = await readLimited(req, 16384, fail(413, 'WebRTC offer too large.'));
     if (!offer.length) throw fail(400, 'Empty WebRTC offer.');
     if (auth.expires <= Date.now()) throw fail(401, 'Please sign in.');
-    if (auth.streams.size + auth.peers.size >= 4) throw fail(429, 'Up to four live views per session.');
     const peer = {key: randomUUID(), camera, controller: new AbortController(), lastSeen: Date.now()};
     auth.peers.add(peer);
     const cancelled = () => { if (!res.writableFinished) closePeer(auth, peer); };
@@ -165,7 +166,7 @@ export async function createApp(options) {
   const server = http.createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       if (req.headers.host !== new URL(origin).host) throw fail(403, 'Use the configured PUBLIC_URL.');
       const url = new URL(req.url, origin), path = url.pathname;
@@ -186,7 +187,7 @@ export async function createApp(options) {
         if (typeof input.password !== 'string' || input.password.length > 1024 || !timingSafeEqual(scryptSync(input.password, salt, 32), passwordHash)) throw fail(401, 'Incorrect password.');
         const token = randomBytes(32).toString('hex');
         if (sessions.size >= 32) throw fail(429, 'Too many sessions. Try again later.');
-        sessions.set(token, {expires: now + 12 * 3600000, streams: new Set(), peers: new Set()});
+        sessions.set(token, {expires: now + 12 * 3600000, streams: new Map(), peers: new Set()});
         res.setHeader('Set-Cookie', `camweave=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${origin.startsWith('https:') ? '; Secure' : ''}`);
         return json(res, 200, {ok: true});
       }
@@ -211,7 +212,10 @@ export async function createApp(options) {
       const camera = cameras.find(c => c.id === match[1]); if (!camera) throw fail(404, 'Camera not found.');
       if (!match[2] && req.method === 'DELETE') {
         await mutate(current => current.filter(c => c.id !== camera.id));
-        for (const s of sessions.values()) for (const peer of s.peers) if (peer.camera.id === camera.id) closePeer(s, peer);
+        for (const s of sessions.values()) {
+          for (const peer of s.peers) if (peer.camera.id === camera.id) closePeer(s, peer);
+          for (const [controller, id] of s.streams) if (id === camera.id) controller.abort();
+        }
         return json(res, 200, {ok: true});
       }
       const endpoint = match[2];
@@ -241,10 +245,9 @@ export async function createApp(options) {
           query = input.mode === 'auto' ? {mode: 'auto'} : {mode: 'manual', iso: input.iso};
         }
       }
-      if (endpoint === 'stream' && auth.streams.size + auth.peers.size >= 4) throw fail(429, 'Up to four live views per session.');
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), endpoint === 'stream' ? 60000 : 12000);
-      if (endpoint === 'stream') auth.streams.add(controller);
+      if (endpoint === 'stream') auth.streams.set(controller, camera.id);
       res.once('close', () => controller.abort());
       try {
         const incoming = await upstream(camera, endpoint, query, req.method, controller.signal);
@@ -270,6 +273,52 @@ export async function createApp(options) {
       else json(res, e.status || 502, {error: e.status ? e.message : 'Cannot reach the camera or save changes. Check the server network and storage.'});
     }
   });
+  // Long-lived HTTP/1.1 image requests share a small browser connection pool
+  // with controls and status. Use a socket per visible legacy MJPEG preview.
+  const previews = new WebSocketServer({noServer: true, clientTracking: false, maxPayload: 1024});
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      if (req.headers.host !== new URL(origin).host || req.headers.origin !== origin) return socket.destroy();
+      const [, auth] = session(req);
+      const match = /^\/api\/cameras\/([a-f0-9-]+)\/preview$/.exec(req.url);
+      const camera = match && cameras.find(entry => entry.id === match[1]);
+      if (!camera) return socket.destroy();
+      previews.handleUpgrade(req, socket, head, ws => servePreview(ws, camera, auth));
+    } catch { socket.destroy(); }
+  });
+  async function servePreview(ws, camera, auth) {
+    const controller = new AbortController();
+    auth.streams.set(controller, camera.id);
+    let alive = true;
+    ws.on('pong', () => { alive = true; });
+    const heartbeat = setInterval(() => {
+      if (!alive) { ws.terminate(); return; }
+      alive = false;
+      ws.ping();
+    }, 30000);
+    ws.once('close', () => controller.abort());
+    ws.on('error', () => controller.abort());
+    try {
+      const incoming = await upstream(camera, 'stream', null, 'GET', controller.signal);
+      const type = incoming.headers['content-type'] || '';
+      const boundary = getMultipartBoundary(type);
+      if (incoming.statusCode !== 200 || !type.toLowerCase().startsWith('multipart/x-mixed-replace;') || !boundary) return;
+      let nextFrame = 0;
+      for await (const frame of parseMultipartStream(incoming, {boundary, maxFileSize: 8 * 1024 * 1024})) {
+        const now = performance.now();
+        if (now < nextFrame || ws.bufferedAmount || ws.readyState !== ws.OPEN) continue;
+        if (frame.mediaType !== 'image/jpeg') continue;
+        ws.send(frame.bytes);
+        nextFrame = now + 1000 / 3;
+      }
+    } catch { /* The visible tile retries on its next status poll. */ }
+    finally {
+      clearInterval(heartbeat);
+      auth.streams.delete(controller);
+      controller.abort();
+      ws.terminate();
+    }
+  }
   server.requestTimeout = 15000; server.headersTimeout = 10000;
   const cleanup = setInterval(() => {
     for (const [key, value] of sessions) {

@@ -2,7 +2,7 @@
 
 **See your CameraWeave cameras together, from a browser on your computer or phone.**
 
-A free, MIT-licensed, self-hosted companion to CameraWeave. Save multiple cameras, view four live feeds at once, and open a camera to select a lens, quality, frame rate and ISO with one **Apply settings** button. No cloud account, subscription, analytics or external frontend assets. This is a viewer, not camera capture software or a recorder.
+A free, MIT-licensed, self-hosted companion to CameraWeave. Save multiple cameras, view the feeds visible on screen, and open a camera to select a lens, quality, frame rate and ISO with one **Apply settings** button. No cloud account, subscription, analytics or external frontend assets. This is a viewer, not camera capture software or a recorder.
 
 ## What you need
 
@@ -12,17 +12,17 @@ A free, MIT-licensed, self-hosted companion to CameraWeave. Save multiple camera
 - Network access from the server to each camera and from the browser to the server. HEVC playback also needs a private LAN or VPN route from the browser to the camera for WebRTC media.
 - For 4K, use an iOS camera lens that reports 2160p and a current browser/device with WebRTC H.265 decoding. The lens, quality and FPS menus reflect the camera’s status. A browser without HEVC shows a playback message; it never switches codecs or lowers the camera resolution.
 
-Keep the iPhone camera app open in the foreground. Locking the phone or backgrounding it pauses capture. Four feeds per signed-in session are supported; each camera also has its own viewer limit. HEVC media travels directly between the camera and the browser. Older MJPEG cameras send video through the server. There is no recording, playback, motion detection or notification feature in this release.
+Keep the iPhone camera app open in the foreground. Locking the phone or backgrounding it pauses capture. The grid pauses feeds as they leave the screen. Opening one camera pauses the grid, and hiding the tab releases its streams. Each camera can also enforce its own viewer limit. HEVC media travels directly between the camera and the browser. Older MJPEG cameras send video through the server. The grid forwards up to three JPEG frames per second per visible camera over WebSockets so status and controls remain reachable on HTTP/1.1. Allow WebSocket upgrades when using a reverse proxy. There is no recording, playback, motion detection or notification feature in this release.
 
 ## Recommended: Docker Compose
 
-Prebuilt images are published at `ghcr.io/camweave-project/camweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.1.0`; no local build or Node.js installation is needed.
+Prebuilt images are published at `ghcr.io/camweave-project/camweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.2.0`; no local build or Node.js installation is needed.
 
 ```sh
 mkdir camweave-web
 cd camweave-web
-curl -fsSLO https://raw.githubusercontent.com/camweave-project/camweave-web/v1.1.0/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/camweave-project/camweave-web/v1.1.0/.env.example -o .env
+curl -fsSLO https://raw.githubusercontent.com/camweave-project/camweave-web/v1.2.0/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/camweave-project/camweave-web/v1.2.0/.env.example -o .env
 ```
 
 Edit `.env` before starting:
@@ -51,10 +51,11 @@ git clone https://github.com/camweave-project/camweave-web.git
 cd camweave-web
 cp .env.example .env
 # Configure .env as described above.
+npm ci --omit=dev
 npm start
 ```
 
-No npm dependencies need installing. To build your own container, run `docker build -t camweave-web:local .` and replace the `image:` value in Compose with `camweave-web:local`.
+To build your own container, run `docker build -t camweave-web:local .` and replace the `image:` value in Compose with `camweave-web:local`.
 
 ## Watch from another device or deploy on a VPS
 

@@ -1,40 +1,96 @@
 const $ = id => document.getElementById(id);
-let cameras = [], page = 0, focused = null, streams = [], state = null, isoEdited = false, settingsEdited = false, pending = false;
-async function api(path, method = 'GET', data) {
+let cameras = [], focused = null, state = null, isoEdited = false, settingsEdited = false, pending = false;
+async function api(path, method = 'GET', data, signal) {
   const sdp = typeof data === 'string';
   const response = await fetch('/api/' + path, {method,
     headers: {'Content-Type': sdp ? 'application/sdp' : 'application/json', 'X-Camweave-Control': '1'},
-    body: sdp ? data : JSON.stringify(data), signal: AbortSignal.timeout(sdp ? 20000 : 15000)});
+    body: sdp ? data : JSON.stringify(data), signal: AbortSignal.any([AbortSignal.timeout(sdp ? 20000 : 15000), ...(signal ? [signal] : [])])});
 
   const result = await response.json();
   if (!response.ok) { if (response.status === 401 && path !== 'login') signedOut(); throw Object.assign(Error(result.error || 'Request failed.'), {status: response.status}); }
   return result;
 }
-function signedOut() { stopStreams(); cameras=[]; focused=null; document.querySelectorAll('dialog[open]').forEach(d=>d.close()); $('library').hidden=true; $('login').hidden=false; $('logout').hidden=true; }
+function signedOut() { stopStreams(); tiles.clear(); $('grid').replaceChildren(); cameras=[]; focused=null; document.querySelectorAll('dialog[open]').forEach(d=>d.close()); $('library').hidden=true; $('login').hidden=false; $('logout').hidden=true; }
 async function load() {
   cameras = await api('cameras'); $('login').hidden=true; $('library').hidden=false; $('logout').hidden=false;
-  page=Math.min(page,Math.max(0,Math.ceil(cameras.length/4)-1)); render();
+  render();
 }
-function stopStreams() { streams.forEach(stop => stop()); streams = []; }
-function feed(camera, element) {
-  streams.push(cameraFeed(camera, element, data => {
-    if (focused?.id !== camera.id || pending) return;
-    showState(data, state === null);
-    $('settings').hidden = false;
-    $('detail-status').textContent = camera.host;
-  }));
+
+const tiles = new Map();
+const playing = new Map();
+const starting = new Map();
+let observer;
+function stopFeed(element) {
+  clearTimeout(starting.get(element));
+  starting.delete(element);
+  playing.get(element)?.();
+  playing.delete(element);
+}
+function stopStreams() {
+  observer?.disconnect();
+  observer = null;
+  for (const element of starting.keys()) stopFeed(element);
+  for (const element of playing.keys()) stopFeed(element);
+}
+function observeFeeds() {
+  if (document.hidden || $('library').hidden || $('help').open || $('add-dialog').open) return;
+  const detail = $('detail-feed');
+  if (!observer) observer = new IntersectionObserver((entries, source) => {
+    if (source !== observer || document.hidden) return;
+    for (const {target, isIntersecting, intersectionRect} of entries) {
+      const camera = target === detail ? focused : tiles.get(target);
+      if (!camera || !isIntersecting || !intersectionRect.width || !intersectionRect.height) {
+        stopFeed(target);
+      } else if (!starting.has(target) && !playing.has(target)) {
+        starting.set(target, setTimeout(() => {
+          starting.delete(target);
+          if (observer !== source || document.hidden) return;
+          const onStatus = target === detail ? data => {
+            if (focused?.id !== camera.id || pending) return;
+            showState(data, state === null);
+            $('settings').hidden = false;
+            $('detail-status').textContent = camera.host;
+          } : undefined;
+          playing.set(target, cameraFeed(camera, target, {preview: target !== detail, onStatus}));
+        }, 150));
+      }
+    }
+  }, {threshold: [0, 0.000001]});
+  if (focused) observer.observe(detail);
+  else for (const element of tiles.keys()) observer.observe(element);
 }
 function render() {
-  stopStreams(); $('grid').replaceChildren(); $('pages').replaceChildren();
-  $('empty').hidden=!!cameras.length; $('summary').textContent=`${cameras.length} saved ${cameras.length===1?'camera':'cameras'} · Up to four live views at a time`;
-  for(const camera of cameras.slice(page*4,page*4+4)) {
-    const card=document.createElement('button');card.className='camera';card.setAttribute('aria-label','Open '+camera.name);
-    const picture=document.createElement('div');picture.className='feed';const info=document.createElement('div');info.className='info';
-    const name=document.createElement('strong');name.textContent=camera.name;const host=document.createElement('span');host.textContent=camera.host+' ↗';info.append(name,host);card.append(picture,info);card.onclick=()=>openCamera(camera);$('grid').append(card);if(!document.hidden)feed(camera,picture);
+  $('empty').hidden = !!cameras.length;
+  $('summary').textContent = cameras.length + (cameras.length === 1 ? ' saved camera' : ' saved cameras');
+  const ids = new Set(cameras.map(camera => camera.id));
+  for (const [element, camera] of tiles) {
+    if (ids.has(camera.id)) continue;
+    observer?.unobserve(element);
+    stopFeed(element);
+    tiles.delete(element);
+    element.parentElement.remove();
   }
-  if(cameras.length>4) {
-    for(const [text,step] of [['← Previous',-1],['Next →',1]]) {const b=document.createElement('button');b.className='quiet';b.textContent=text;b.disabled=page+step<0||(page+step)*4>=cameras.length;b.onclick=()=>{page+=step;render();};$('pages').append(b);}
+  const existing = new Set(Array.from(tiles.values(), camera => camera.id));
+  for (const camera of cameras) {
+    if (existing.has(camera.id)) continue;
+    const card = document.createElement('button');
+    card.className = 'camera';
+    card.setAttribute('aria-label', 'Open ' + camera.name);
+    const picture = document.createElement('div');
+    picture.className = 'feed';
+    const info = document.createElement('div');
+    info.className = 'info';
+    const name = document.createElement('strong');
+    name.textContent = camera.name;
+    const host = document.createElement('span');
+    host.textContent = camera.host + ' ↗';
+    info.append(name, host);
+    card.append(picture, info);
+    card.onclick = () => openCamera(camera);
+    $('grid').append(card);
+    tiles.set(picture, camera);
   }
+  observeFeeds();
 }
 function validExposure(e) {return e && [e.iso,e.selectedISO,e.minimum,e.maximum,e.seconds].every(Number.isFinite)&&e.minimum>=1&&e.maximum>=e.minimum&&e.maximum<=10000000&&e.iso>0&&e.iso<=10000000;}
 function selectedISO() {const e=state.exposure;return Math.min(e.maximum,Math.max(e.minimum,Math.round(e.minimum*Math.pow(e.maximum/e.minimum,Number($('iso').value)))));}
@@ -84,7 +140,7 @@ function showState(data, initialize) {
   updateControlAccess();
 }
 function openCamera(camera) {
-  focused=camera;state=null;isoEdited=false;stopStreams();$('detail-name').textContent=camera.name;$('detail-feed').replaceChildren();$('apply-result').textContent='';$('detail-status').textContent='Connecting…';$('settings').hidden=true;$('detail').showModal();feed(camera,$('detail-feed'));
+  focused=camera;state=null;isoEdited=false;stopStreams();$('detail-name').textContent=camera.name;$('detail-feed').replaceChildren();$('apply-result').textContent='';$('detail-status').textContent='Connecting…';$('settings').hidden=true;$('detail').showModal();observeFeeds();
 }
 async function confirmSettings(id, matches) {
   for(let i=0;i<10;i++){await new Promise(r=>setTimeout(r,750));const data=await api(`cameras/${id}/status`);if(matches(data))return data;}
@@ -119,14 +175,17 @@ $('mode').onchange=()=>{isoEdited=true;if($('mode').value==='manual'&&state?.exp
 $('iso').oninput=()=>{isoEdited=true;isoUI();};
 $('login-form').onsubmit=async event=>{event.preventDefault();$('login-error').textContent='';try{await api('login','POST',{password:$('password').value});$('password').value='';await load();}catch(e){$('login-error').textContent=e.message;}};
 $('logout').onclick=async()=>{try{await api('logout','POST',{});signedOut();}catch(e){$('notice').textContent=e.message;}};
-$('add-button').onclick=()=>{$('add-error').textContent='';$('add-form').reset();$('add-dialog').showModal();};
+$('add-button').onclick=()=>{$('add-error').textContent='';$('add-form').reset();stopStreams();$('add-dialog').showModal();};
 $('add-form').onsubmit=async event=>{event.preventDefault();try{await api('cameras','POST',{name:$('camera-name').value,url:$('camera-url').value});$('camera-url').value='';$('add-dialog').close();await load();}catch(e){$('add-error').textContent=e.message;}};
 $('remove').onclick=async()=>{if(pending||!focused||!confirm(`Remove “${focused.name}” from this server? You can add it again using its viewing link.`))return;try{await api(`cameras/${focused.id}`,'DELETE');$('detail').close();await load();}catch(e){$('apply-result').textContent=e.message;}};
 $('detail').addEventListener('cancel',e=>{if(pending)e.preventDefault();});
-$('detail').addEventListener('close',()=>{focused=null;stopStreams();if(!$('library').hidden)render();});
+$('detail').addEventListener('close',()=>{focused=null;stopStreams();observeFeeds();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if(b.dataset.close==='detail'&&pending)return;$(b.dataset.close).close();});
-$('help-button').onclick=()=>$('help').showModal();
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stopStreams();else if(focused){$('detail-feed').replaceChildren();feed(focused,$('detail-feed'));}else if(!$('library').hidden)render();});
+$('help-button').onclick = () => { stopStreams(); $('help').showModal(); };
+for (const id of ['help', 'add-dialog']) $(id).addEventListener('close', observeFeeds);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopStreams(); else observeFeeds();
+});
 window.addEventListener('pagehide', stopStreams);
 window.addEventListener('pageshow', event => {
   if (event.persisted && !document.hidden) document.dispatchEvent(new Event('visibilitychange'));

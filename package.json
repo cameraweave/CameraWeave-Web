@@ -1,9 +1,18 @@
 {
   "name": "camweave-web",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Self-hosted multi-camera viewer for CameraWeave",
   "type": "module",
   "license": "MIT",
-  "engines": { "node": ">=24" },
-  "scripts": { "start": "node --env-file-if-exists=.env server.mjs", "test": "node --test" }
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@mjackson/multipart-parser": "0.10.1",
+    "ws": "8.23.1"
+  }
 }

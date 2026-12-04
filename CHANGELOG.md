@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.0 — 2026-12-04
+
+- Play all visible camera previews in a scrolling grid. Opening a camera, hiding the tab or scrolling a preview offscreen releases its unused connections.
+- Stream legacy MJPEG previews over WebSockets at up to three frames per second per visible camera. HEVC cameras continue to use WebRTC.
+
 ## 1.1.0 — 2026-12-03
 
 - Choose a lens, resolution and frame rate from the camera’s reported capabilities. The viewer confirms changes by reading them back from the camera.

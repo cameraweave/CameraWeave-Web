@@ -20,11 +20,12 @@ function waitForIce(pc) {
 }
 
 // One player owns one visible tile, its status polling, and its camera-side peer.
-function cameraFeed(camera, element, onStatus) {
+function cameraFeed(camera, element, {preview = false, onStatus} = {}) {
   const base = 'cameras/' + camera.id;
   const overlay = document.createElement('span');
   overlay.className = 'overlay';
   element.append(overlay);
+  const polling = new AbortController();
   let active = true, player, timer;
   function message(text) {
     overlay.textContent = text;
@@ -41,6 +42,8 @@ function cameraFeed(camera, element, onStatus) {
     player = null;
     clearTimeout(previous.watchdog);
     previous.pc?.close();
+    previous.socket?.close();
+    if (previous.url) URL.revokeObjectURL(previous.url);
     release(previous.id);
     if (previous.node.tagName === 'VIDEO') previous.node.srcObject = null;
     previous.node.removeAttribute('src');
@@ -57,6 +60,27 @@ function cameraFeed(camera, element, onStatus) {
       message(text);
     }
     message('Connecting…');
+    if (!hevc && preview) {
+      // Grid previews use independent sockets so a wall of legacy cameras
+      // cannot starve status and control requests on an HTTP/1.1 deployment.
+      const url = new URL('/api/' + base + '/preview', location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = current.socket = new WebSocket(url);
+      socket.onmessage = ({data}) => {
+        if (player !== current || current.url) return;
+        current.url = URL.createObjectURL(new Blob([data], {type: 'image/jpeg'}));
+        node.src = current.url;
+      };
+      node.onload = () => {
+        if (player !== current) return;
+        URL.revokeObjectURL(current.url);
+        current.url = null;
+        message('');
+      };
+      node.onerror = () => failed('Invalid camera image. Reconnecting…');
+      socket.onclose = () => failed('Camera stream interrupted. Reconnecting…');
+      return;
+    }
     if (!hevc) {
       node.onload = () => { if (player === current) message(''); };
       node.onerror = () => failed('Camera stream interrupted. Reconnecting…');
@@ -113,7 +137,7 @@ function cameraFeed(camera, element, onStatus) {
   async function poll() {
     try {
       const query = player?.id ? '?peer=' + encodeURIComponent(player.id) : '';
-      const status = await api(base + '/status' + query);
+      const status = await api(base + '/status' + query, 'GET', undefined, polling.signal);
       if (!active) return;
       onStatus?.(status);
       if (status.streaming === false) {
@@ -135,5 +159,5 @@ function cameraFeed(camera, element, onStatus) {
   }
   message('Connecting…');
   void poll();
-  return () => { active = false; clearTimeout(timer); closePlayer(); overlay.remove(); };
+  return () => { active = false; polling.abort(); clearTimeout(timer); closePlayer(); overlay.remove(); };
 }

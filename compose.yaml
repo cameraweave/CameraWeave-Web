@@ -1,6 +1,6 @@
 services:
   viewer:
-    image: ghcr.io/camweave-project/camweave-web:1.1.0
+    image: ghcr.io/camweave-project/camweave-web:1.2.0
     restart: unless-stopped
     ports:
       - "127.0.0.1:8080:8080"

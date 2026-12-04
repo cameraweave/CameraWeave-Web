@@ -1,6 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import {once} from 'node:events';
+import {WebSocket} from 'ws';
 import {mkdtemp, readFile, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -21,6 +23,8 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   const lenses = {rear,front,external:{frameRatesByQuality:{1440:[25,50]}}};
   let lens = 'rear', codecAccepted = true;
   const peers = new Set();
+  let holdStreams = false;
+  const upstreamStreams = new Set();
   const fixture=http.createServer(async (req,res)=>{
     requests++;const u=new URL(req.url,'http://fixture');
     if(redirect){res.writeHead(302,{Location:'http://169.254.169.254/'});return res.end();}
@@ -41,7 +45,15 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
       res.writeHead(200, {'Content-Type':'application/json'});
       return res.end(JSON.stringify({id,sdp}));
     }
-    if(u.pathname.endsWith('/stream')){res.writeHead(200,{'Content-Type':'multipart/x-mixed-replace; boundary=frame'});return res.end('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n');}
+    if (u.pathname.endsWith('/stream')) {
+      res.writeHead(200, {'Content-Type':'multipart/x-mixed-replace; boundary=frame'});
+      const frame = Buffer.from('--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\n\r\n\xff\xd8\xff\xd9\r\n', 'latin1');
+      if (!holdStreams) return res.end(frame);
+      upstreamStreams.add(res);
+      const timer = setInterval(() => res.write(frame), 50);
+      res.once('close', () => { clearInterval(timer); upstreamStreams.delete(res); });
+      return;
+    }
     if(req.method==='POST'){
       assert.equal(req.headers['x-camera-control'],'1');
       if(u.pathname.endsWith('/settings')){
@@ -97,13 +109,36 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   assert.equal((await sendOffer()).status,415);
   codecAccepted=true;
   const active = [];
-  for (let n=0;n<4;n++) {
+  for (let n=0;n<6;n++) {
     const result=await sendOffer(); assert.equal(result.status,200);
     const answer=await result.json(); assert.equal(answer.sdp,offer); active.push(answer.id);
   }
-  assert.equal((await sendOffer()).status,429);
-  assert.equal((await call(basePath+'/stream')).status,429);
+  assert.equal(peers.size,6);
+  assert.equal((await call(basePath+'/stream')).status,200);
   assert.equal((await call(basePath+'/status?peer='+active[0])).status,200);
+  const previewURL = base.replace('http:', 'ws:') + basePath + '/preview';
+  const openPreview = (origin, credentials) => new WebSocket(previewURL, {origin, headers:{Cookie:credentials}});
+  for (const [origin, credentials] of [['https://other.example',cookie], [base,'']]) {
+    const denied = openPreview(origin, credentials);
+    await once(denied, 'error');
+  }
+  holdStreams = true;
+  const sockets = Array.from({length: 7}, () => openPreview(base, cookie));
+  try {
+    const frames = await Promise.all(sockets.map(ws => once(ws, 'message', {signal: AbortSignal.timeout(5000)})));
+    for (const [frame] of frames) assert.deepEqual(frame, Buffer.from([255,216,255,217]));
+    assert.equal(upstreamStreams.size, 7);
+    assert.equal((await call(basePath+'/status')).status,200);
+  } finally {
+    await Promise.all(sockets.map(ws => {
+      const closed = once(ws, 'close');
+      ws.close();
+      return closed;
+    }));
+    holdStreams = false;
+  }
+  for (let i=0; i<100 && upstreamStreams.size; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(upstreamStreams.size, 0);
   const ownerCookie=cookie;
   cookie=(await call('/api/login','POST',{password})).headers.get('set-cookie').split(';')[0];
   assert.equal((await call(basePath+'/webrtc?peer='+active[0],'DELETE')).status,410);
