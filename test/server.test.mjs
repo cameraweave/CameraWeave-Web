@@ -25,6 +25,8 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   const peers = new Set();
   let holdStreams = false;
   const upstreamStreams = new Set();
+  const audioPeers = new Set();
+  let audio = {listen:true,talk:true,talking:false,listeners:0}, talker = null;
   const fixture=http.createServer(async (req,res)=>{
     requests++;const u=new URL(req.url,'http://fixture');
     if(redirect){res.writeHead(302,{Location:'http://169.254.169.254/'});return res.end();}
@@ -44,6 +46,33 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
       peers.add(id);
       res.writeHead(200, {'Content-Type':'application/json'});
       return res.end(JSON.stringify({id,sdp}));
+    }
+    if (u.pathname.endsWith('/audio')) {
+      if (req.method === 'DELETE') {
+        assert.ok(audioPeers.delete(u.searchParams.get('peer')));
+        if (talker === u.searchParams.get('peer')) talker = null;
+        res.writeHead(204); return res.end();
+      }
+      let sdp = '';
+      for await (const chunk of req) sdp += chunk;
+      assert.match(sdp, /m=audio/);
+      if (!audio.listen && !audio.talk) { res.writeHead(403); return res.end(); }
+      const id = crypto.randomUUID();
+      audioPeers.add(id);
+      res.writeHead(200, {'Content-Type':'application/json'});
+      return res.end(JSON.stringify({id,sdp}));
+    }
+    if (u.pathname.endsWith('/talk')) {
+      assert.equal(req.method, 'POST');
+      assert.equal(req.headers['x-camera-control'],'1');
+      const peer = u.searchParams.get('peer');
+      if (!audioPeers.has(peer)) { res.writeHead(404); return res.end(); }
+      if (!audio.talk) { res.writeHead(403); return res.end(); }
+      if (u.searchParams.get('on') === '1') {
+        if (talker && talker !== peer) { res.writeHead(409); return res.end(); }
+        talker = peer;
+      } else if (talker === peer) talker = null;
+      res.writeHead(202); return res.end();
     }
     if (u.pathname.endsWith('/stream')) {
       res.writeHead(200, {'Content-Type':'multipart/x-mixed-replace; boundary=frame'});
@@ -65,7 +94,7 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
       else {automatic=u.searchParams.get('mode')==='auto';iso=automatic?80:Number(u.searchParams.get('iso'));}
       res.writeHead(202);return res.end();
     }
-    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',audio:{...audio,talking:talker!==null,listeners:audioPeers.size,secret:'x'},exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
   });
   await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
   const base='http://127.0.0.1:18087', password='test-password-not-for-production';
@@ -139,6 +168,32 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   }
   for (let i=0; i<100 && upstreamStreams.size; i++) await new Promise(r => setTimeout(r, 10));
   assert.equal(upstreamStreams.size, 0);
+  const audioOffer = 'v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=sendrecv\r\na=rtpmap:111 opus/48000/2\r\n';
+  const openAudio = () => fetch(base+basePath+'/audio',{method:'POST',headers:{
+    Origin:base,Cookie:cookie,'X-Camweave-Control':'1','Content-Type':'application/sdp'},body:audioOffer});
+  const voices = [];
+  for (let n=0;n<2;n++) {
+    const result=await openAudio(); assert.equal(result.status,200);
+    const answer=await result.json(); assert.equal(answer.sdp,audioOffer); voices.push(answer.id);
+  }
+  status=await (await call(basePath+'/status')).json();
+  assert.deepEqual(status.audio,{listen:true,talk:true,talking:false,listeners:2});
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[0],on:'yes'})).status,400);
+  assert.equal((await call(basePath+'/talk','POST',{peer:active[0],on:true})).status,410);
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[0],on:true})).status,202);
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[1],on:true})).status,409);
+  assert.equal((await (await call(basePath+'/status')).json()).audio.talking,true);
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[0],on:false})).status,202);
+  audio.talk=false;
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[1],on:true})).status,403);
+  audio.listen=false;
+  assert.equal((await openAudio()).status,403);
+  audio={listen:true,talk:true};
+  assert.equal((await call(basePath+'/webrtc?peer='+voices[0],'DELETE')).status,410);
+  assert.equal((await call(basePath+'/audio?peer='+active[0],'DELETE')).status,410);
+  for (const key of voices) assert.equal((await call(basePath+'/audio?peer='+key,'DELETE')).status,204);
+  assert.equal(audioPeers.size,0);
+  assert.equal((await call(basePath+'/talk','POST',{peer:voices[0],on:true})).status,410);
   const ownerCookie=cookie;
   cookie=(await call('/api/login','POST',{password})).headers.get('set-cookie').split(';')[0];
   assert.equal((await call(basePath+'/webrtc?peer='+active[0],'DELETE')).status,410);

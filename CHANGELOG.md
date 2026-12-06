@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 — 2026-12-06
+
+- Listen to a camera and hold to talk back from the single-camera view. Both directions stay off until they are switched on in the camera app, and only one viewer can talk at a time.
+- Talking needs a microphone, which browsers only allow over HTTPS or on localhost. On plain HTTP the viewer can still listen.
+- Audio uses its own WebRTC connection straight to the camera; the Docker server relays the offer, the talk request and the release, as it does for video.
+
 ## 1.2.0 — 2026-12-04
 
 - Play all visible camera previews in a scrolling grid. Opening a camera, hiding the tab or scrolling a preview offscreen releases its unused connections.

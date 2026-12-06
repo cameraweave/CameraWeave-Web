@@ -59,6 +59,10 @@ function cameraStatus(data) {
     .filter(([key, value]) => validLens(key) && value?.frameRatesByQuality)
     .map(([key, value]) => [key, capabilities(value)]));
   if (data.exposure) status.exposure = pick(data.exposure, ['iso','selectedISO','minimum','maximum','seconds','automatic','supported']);
+  if (data.audio && typeof data.audio.listen === 'boolean' && typeof data.audio.talk === 'boolean') {
+    status.audio = {listen: data.audio.listen, talk: data.audio.talk, talking: data.audio.talking === true,
+      listeners: Number.isInteger(data.audio.listeners) && data.audio.listeners >= 0 ? data.audio.listeners : 0};
+  }
   return status;
 }
 async function readLimited(stream, limit, error) {
@@ -122,33 +126,41 @@ export async function createApp(options) {
       request.once('error', reject); request.end(offer);
     });
   }
-  async function releaseCameraPeer(camera, id) {
-    const response = await upstream(camera, 'webrtc', {peer: id}, 'DELETE', AbortSignal.timeout(5000));
+  async function releaseCameraPeer(camera, id, endpoint = 'webrtc') {
+    const response = await upstream(camera, endpoint, {peer: id}, 'DELETE', AbortSignal.timeout(5000));
     response.resume();
   }
   function closePeer(auth, peer) {
     if (!auth.peers.delete(peer)) return;
     peer.controller.abort();
-    if (peer.id) return releaseCameraPeer(peer.camera, peer.id).catch(() => {});
+    if (peer.id) return releaseCameraPeer(peer.camera, peer.id, peer.endpoint).catch(() => {});
   }
   function closeSession(auth) {
     for (const stream of auth.streams.keys()) stream.abort();
     for (const peer of auth.peers) closePeer(auth, peer);
   }
-  async function negotiate(req, res, camera, auth) {
+  // Video (webrtc) and live audio (audio) sessions both connect the browser straight to the camera;
+  // this server only relays the offer and answer, and remembers the session to release it.
+  async function negotiate(req, res, camera, auth, endpoint = 'webrtc') {
     if (req.headers['content-type'] !== 'application/sdp') throw fail(415, 'Expected a WebRTC offer.');
     const offer = await readLimited(req, 16384, fail(413, 'WebRTC offer too large.'));
     if (!offer.length) throw fail(400, 'Empty WebRTC offer.');
     if (auth.expires <= Date.now()) throw fail(401, 'Please sign in.');
-    const peer = {key: randomUUID(), camera, controller: new AbortController(), lastSeen: Date.now()};
+    const peer = {key: randomUUID(), camera, endpoint, controller: new AbortController(), lastSeen: Date.now()};
     auth.peers.add(peer);
     const cancelled = () => { if (!res.writableFinished) closePeer(auth, peer); };
     res.once('close', cancelled);
     try {
       const signal = AbortSignal.any([peer.controller.signal, AbortSignal.timeout(15000)]);
-      const incoming = await upstream(camera, 'webrtc', null, 'POST', signal, offer);
+      const incoming = await upstream(camera, endpoint, null, 'POST', signal, offer);
       if (incoming.statusCode !== 200) {
         incoming.resume();
+        if (endpoint === 'audio') {
+          if (incoming.statusCode === 403) throw fail(403, 'Audio is off on this camera.');
+          if (incoming.statusCode === 503) throw fail(503, 'Camera audio is busy. Try again later.');
+          if (incoming.statusCode === 400 || incoming.statusCode === 404) throw fail(502, 'Update the camera app to use audio.');
+          throw fail(502, 'Camera could not start audio.');
+        }
         if (incoming.statusCode === 415) throw fail(415, 'HEVC is not supported.');
         if (incoming.statusCode === 503) throw fail(503, 'Camera is offline or has no free video sessions.');
         throw fail(502, 'Camera could not negotiate WebRTC.');
@@ -207,7 +219,7 @@ export async function createApp(options) {
           return [...current, {id, name: input.name.trim(), url}];
         }); return json(res, 201, {id});
       }
-      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|webrtc))?$/);
+      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|webrtc|audio|talk))?$/);
       if (!match) throw fail(404, 'Not found.');
       const camera = cameras.find(c => c.id === match[1]); if (!camera) throw fail(404, 'Camera not found.');
       if (!match[2] && req.method === 'DELETE') {
@@ -219,11 +231,27 @@ export async function createApp(options) {
         return json(res, 200, {ok: true});
       }
       const endpoint = match[2];
-      if (endpoint === 'webrtc' && req.method === 'POST') return await negotiate(req, res, camera, auth);
-      if ((endpoint === 'status' && url.searchParams.has('peer')) || (endpoint === 'webrtc' && req.method === 'DELETE')) {
-        const peer = [...auth.peers].find(p => p.key === url.searchParams.get('peer') && p.camera.id === camera.id);
-        if (!peer) throw fail(410, 'Video session ended.');
-        if (endpoint === 'webrtc') {
+      if (['webrtc', 'audio'].includes(endpoint) && req.method === 'POST') return await negotiate(req, res, camera, auth, endpoint);
+      if (endpoint === 'talk') {
+        if (req.method !== 'POST') throw fail(405, 'Method not allowed.');
+        const input = await body(req);
+        const peer = [...auth.peers].find(p => p.key === input.peer && p.endpoint === 'audio' && p.camera.id === camera.id);
+        if (!peer?.id) throw fail(410, 'Audio session ended.');
+        if (typeof input.on !== 'boolean') throw fail(400, 'Invalid talk command.');
+        peer.lastSeen = Date.now();
+        const incoming = await upstream(camera, 'talk', {peer: peer.id, on: input.on ? '1' : '0'}, 'POST', AbortSignal.timeout(5000));
+        incoming.resume();
+        if (incoming.statusCode === 202) return json(res, 202, {accepted: true});
+        if (incoming.statusCode === 409) throw fail(409, 'Another viewer is talking.');
+        if (incoming.statusCode === 403) throw fail(403, 'Talk-back is off on this camera.');
+        if (incoming.statusCode === 404) { closePeer(auth, peer); throw fail(410, 'Audio session ended.'); }
+        throw fail(502, 'Camera refused the request. Check its viewing link and connection.');
+      }
+      if ((endpoint === 'status' && url.searchParams.has('peer')) || (['webrtc', 'audio'].includes(endpoint) && req.method === 'DELETE')) {
+        const peer = [...auth.peers].find(p => p.key === url.searchParams.get('peer') && p.camera.id === camera.id &&
+          (endpoint === 'status' || p.endpoint === endpoint));
+        if (!peer) throw fail(410, endpoint === 'audio' ? 'Audio session ended.' : 'Video session ended.');
+        if (endpoint !== 'status') {
           await closePeer(auth, peer);
           res.writeHead(204); return res.end();
         }

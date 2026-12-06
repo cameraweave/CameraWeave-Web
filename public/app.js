@@ -10,11 +10,143 @@ async function api(path, method = 'GET', data, signal) {
   if (!response.ok) { if (response.status === 401 && path !== 'login') signedOut(); throw Object.assign(Error(result.error || 'Request failed.'), {status: response.status}); }
   return result;
 }
-function signedOut() { stopStreams(); tiles.clear(); $('grid').replaceChildren(); cameras=[]; focused=null; document.querySelectorAll('dialog[open]').forEach(d=>d.close()); $('library').hidden=true; $('login').hidden=false; $('logout').hidden=true; }
+function signedOut() { cameraAudio.stop(); stopStreams(); tiles.clear(); $('grid').replaceChildren(); cameras=[]; focused=null; document.querySelectorAll('dialog[open]').forEach(d=>d.close()); $('library').hidden=true; $('login').hidden=false; $('logout').hidden=true; }
 async function load() {
   cameras = await api('cameras'); $('login').hidden=true; $('library').hidden=false; $('logout').hidden=false;
   render();
 }
+
+// Live audio with the open camera: listen to it, and push-to-talk. The browser connects to the
+// camera directly; this server relays signaling. Microphone access needs this page on HTTPS or localhost.
+const cameraAudio = (() => {
+  const panel = $('audio-controls'), listenButton = $('listen'), talkButton = $('talk'), note = $('audio-state'), out = $('audio-out');
+  const canTalk = !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
+  let camera = null, allowed = null, listening = false, held = false, talking = false, voice = null, mic = null;
+  let renew = null, idle = null, retry = null, keepAlive = null, notice = '';
+  function render() {
+    const show = !!camera && !!allowed && (allowed.listen || allowed.talk);
+    panel.hidden = !show;
+    if (!show) return;
+    listenButton.hidden = !allowed.listen;
+    listenButton.setAttribute('aria-pressed', String(listening));
+    talkButton.hidden = !allowed.talk;
+    talkButton.disabled = !canTalk;
+    talkButton.classList.toggle('active', talking);
+    talkButton.textContent = talking ? 'Talking…' : 'Hold to talk';
+    note.textContent = notice || (!canTalk && allowed.talk ? 'Push-to-talk needs this page on HTTPS (for example Tailscale Serve) or localhost.'
+      : allowed.talking && !talking ? 'Another viewer is talking.' : '');
+  }
+  function close() {
+    clearTimeout(idle); idle = null; clearInterval(keepAlive); keepAlive = null;
+    if (voice) {
+      const previous = voice; voice = null; previous.pc.close();
+      if (previous.key) void fetch(`/api/cameras/${previous.camera}/audio?peer=${encodeURIComponent(previous.key)}`,
+        {method: 'DELETE', headers: {'X-Camweave-Control': '1'}, keepalive: true}).catch(() => {});
+    }
+    if (mic) { mic.getTracks().forEach(track => track.stop()); mic = null; }
+    out.srcObject = null;
+  }
+  function open(send) {
+    if (voice && (voice.send || !send)) return voice.ready;
+    close();
+    const pc = new RTCPeerConnection({iceServers: []});
+    const attempt = voice = {pc, send, camera: camera.id, key: null, ready: null};
+    attempt.ready = (async () => {
+      try {
+        if (send) {
+          try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}}); }
+          catch { if (voice === attempt) { close(); held = false; notice = 'Allow microphone access in your browser to talk.'; render(); } return false; }
+          if (voice !== attempt) { mic.getTracks().forEach(track => track.stop()); return false; }
+          const track = mic.getAudioTracks()[0]; track.enabled = false;
+          pc.addTransceiver(track, {direction: 'sendrecv'});
+        } else pc.addTransceiver('audio', {direction: 'recvonly'});
+        pc.ontrack = event => {
+          if (voice !== attempt) return;
+          out.srcObject = event.streams[0] ?? new MediaStream([event.track]);
+          out.muted = !listening; out.play().catch(() => {});
+        };
+        pc.onconnectionstatechange = () => { if (voice === attempt && pc.connectionState === 'failed') { close(); again(send); } };
+        await pc.setLocalDescription(await pc.createOffer());
+        await waitForIce(pc);
+        if (voice !== attempt) return false;
+        const answer = await api(`cameras/${attempt.camera}/audio`, 'POST', pc.localDescription.sdp);
+        if (voice !== attempt) return false;
+        attempt.key = answer.id;
+        await pc.setRemoteDescription({type: 'answer', sdp: answer.sdp});
+        // The server releases sessions it has not heard about for a minute.
+        keepAlive = setInterval(() => { if (voice === attempt) api(`cameras/${attempt.camera}/status?peer=${encodeURIComponent(attempt.key)}`).catch(() => {}); }, 20000);
+        return true;
+      } catch (error) {
+        if (voice !== attempt) return false;
+        close();
+        if ([403, 503, 502].includes(error.status)) { listening = false; held = false; notice = error.message; render(); }
+        else again(send);
+        return false;
+      }
+    })();
+    return attempt.ready;
+  }
+  function again(send) {
+    clearTimeout(retry);
+    if (!listening && !held) return;
+    retry = setTimeout(() => { retry = null; if (listening || held) void open(send && held); }, 2000);
+  }
+  function closeWhenIdle() {
+    clearTimeout(idle);
+    if (listening || held || !voice) return;
+    idle = setTimeout(() => { idle = null; if (!listening && !held) close(); }, 10000);
+  }
+  async function talk(on) {
+    if (!voice?.key) return 0;
+    try { await api(`cameras/${voice.camera}/talk`, 'POST', {peer: voice.key, on}); return 202; }
+    catch (error) { return error.status || 0; }
+  }
+  async function start() {
+    if (!canTalk || !allowed?.talk || held) return;
+    held = true; notice = ''; clearTimeout(idle); note.textContent = 'Connecting…';
+    if (!await open(true) || !held) { render(); return; }
+    const status = await talk(true);
+    if (!held) { if (status === 202) void talk(false); return; }
+    if (status === 202) {
+      talking = true; mic?.getAudioTracks().forEach(track => { track.enabled = true; });
+      clearInterval(renew);
+      renew = setInterval(async () => {
+        if (held && await talk(true) === 409) { mic?.getAudioTracks().forEach(track => { track.enabled = false; }); talking = false; notice = 'Another viewer is talking.'; render(); }
+      }, 3000);
+    } else notice = status === 409 ? 'Another viewer is talking.' : 'Talk-back is off on this camera.';
+    render();
+  }
+  function end() {
+    if (!held) return;
+    held = false; clearInterval(renew); renew = null;
+    mic?.getAudioTracks().forEach(track => { track.enabled = false; });
+    if (talking) void talk(false);
+    talking = false; render(); closeWhenIdle();
+  }
+  listenButton.onclick = () => {
+    listening = !listening; notice = ''; out.muted = !listening;
+    if (listening) { clearTimeout(idle); out.play().catch(() => {}); void open(voice?.send ?? false); }
+    else closeWhenIdle();
+    render();
+  };
+  talkButton.onpointerdown = event => { event.preventDefault(); talkButton.setPointerCapture?.(event.pointerId); void start(); };
+  talkButton.onpointerup = end; talkButton.onpointercancel = end; talkButton.onlostpointercapture = end;
+  talkButton.onkeydown = event => { if ((event.key === ' ' || event.key === 'Enter') && !event.repeat) { event.preventDefault(); void start(); } };
+  talkButton.onkeyup = event => { if (event.key === ' ' || event.key === 'Enter') end(); };
+  talkButton.oncontextmenu = event => event.preventDefault();
+  return {
+    sync(status, target) {
+      if (camera?.id !== target?.id) this.stop();
+      camera = target;
+      allowed = status && status.streaming !== false && status.audio ? status.audio : null;
+      if (listening && !allowed?.listen) { listening = false; out.muted = true; closeWhenIdle(); }
+      if (held && !allowed?.talk) end();
+      if (!allowed && voice && !held) close();
+      render();
+    },
+    stop() { end(); listening = false; clearTimeout(retry); close(); notice = ''; camera = null; allowed = null; render(); }
+  };
+})();
 
 const tiles = new Map();
 const playing = new Map();
@@ -48,6 +180,7 @@ function observeFeeds() {
           const onStatus = target === detail ? data => {
             if (focused?.id !== camera.id || pending) return;
             showState(data, state === null);
+            cameraAudio.sync(data, camera);
             $('settings').hidden = false;
             $('detail-status').textContent = camera.host;
           } : undefined;
@@ -179,14 +312,14 @@ $('add-button').onclick=()=>{$('add-error').textContent='';$('add-form').reset()
 $('add-form').onsubmit=async event=>{event.preventDefault();try{await api('cameras','POST',{name:$('camera-name').value,url:$('camera-url').value});$('camera-url').value='';$('add-dialog').close();await load();}catch(e){$('add-error').textContent=e.message;}};
 $('remove').onclick=async()=>{if(pending||!focused||!confirm(`Remove “${focused.name}” from this server? You can add it again using its viewing link.`))return;try{await api(`cameras/${focused.id}`,'DELETE');$('detail').close();await load();}catch(e){$('apply-result').textContent=e.message;}};
 $('detail').addEventListener('cancel',e=>{if(pending)e.preventDefault();});
-$('detail').addEventListener('close',()=>{focused=null;stopStreams();observeFeeds();});
+$('detail').addEventListener('close',()=>{focused=null;cameraAudio.stop();stopStreams();observeFeeds();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if(b.dataset.close==='detail'&&pending)return;$(b.dataset.close).close();});
 $('help-button').onclick = () => { stopStreams(); $('help').showModal(); };
 for (const id of ['help', 'add-dialog']) $(id).addEventListener('close', observeFeeds);
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) stopStreams(); else observeFeeds();
+  if (document.hidden) { cameraAudio.stop(); stopStreams(); } else observeFeeds();
 });
-window.addEventListener('pagehide', stopStreams);
+window.addEventListener('pagehide', () => { cameraAudio.stop(); stopStreams(); });
 window.addEventListener('pageshow', event => {
   if (event.persisted && !document.hidden) document.dispatchEvent(new Event('visibilitychange'));
 });
