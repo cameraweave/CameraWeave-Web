@@ -22,7 +22,7 @@ const cameraAudio = (() => {
   const panel = $('audio-controls'), listenButton = $('listen'), talkButton = $('talk'), note = $('audio-state'), out = $('audio-out'), volumeControl = $('volume-control'), volume = $('volume');
   const speakerControl = $('speaker-volume-control'), speaker = $('speaker-volume'), speakerValue = $('speaker-volume-value');
   const canTalk = !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
-  let camera = null, allowed = null, controls = true, speakerEditing = false, listening = false, held = false, talking = false, voice = null, mic = null;
+  let camera = null, allowed = null, controls = true, speakerEditing = false, speakerHold = 0, speakerSending = false, speakerQueued = null, listening = false, held = false, talking = false, voice = null, mic = null;
   let renew = null, idle = null, retry = null, keepAlive = null, notice = '';
   function render() {
     const show = !!camera && !!allowed && (allowed.listen || allowed.talk);
@@ -37,7 +37,7 @@ const cameraAudio = (() => {
     speakerControl.hidden = !allowed.talk || !range;
     if (range) {
       speaker.min = String(Math.round(range[0] * 100)); speaker.max = String(Math.round(range[1] * 100));
-      if (!speakerEditing) speaker.value = String(Math.round(allowed.volume * 100));
+      if (!speakerEditing && Date.now() > speakerHold) speaker.value = String(Math.round(allowed.volume * 100));
       speakerValue.textContent = speaker.value + '%';
       speaker.disabled = !controls;
     }
@@ -141,14 +141,21 @@ const cameraAudio = (() => {
     out.volume = Math.min(1, Math.max(0, Number(volume.value) / 100));
     try { localStorage.setItem('camweaveVolume', String(out.volume)); } catch {}
   };
-  speaker.oninput = () => { speakerEditing = true; speakerValue.textContent = speaker.value + '%'; };
-  speaker.onchange = async () => {
-    speakerEditing = false;
+  // The camera follows the slider while it moves: one request at a time, then only the latest value.
+  async function sendSpeaker() {
+    if (speakerSending || speakerQueued === null || !camera) return;
+    const level = speakerQueued, target = camera.id; speakerQueued = null; speakerSending = true;
+    try { await api(`cameras/${target}/volume`, 'POST', {level}); if (allowed && camera?.id === target) allowed.volume = level; }
+    catch (error) { if (error.status === 403) { controls = false; speakerQueued = null; notice = error.message; render(); } }
+    finally { speakerSending = false; speakerHold = Date.now() + 2500; }
+    await sendSpeaker();
+  }
+  speaker.oninput = () => {
+    speakerEditing = true; speakerValue.textContent = speaker.value + '%';
     if (!camera || !allowed?.talk || !controls) return;
-    const level = Number(speaker.value) / 100; allowed.volume = level;
-    try { await api(`cameras/${camera.id}/volume`, 'POST', {level}); }
-    catch (error) { if (error.status === 403) { controls = false; notice = error.message; render(); } }
+    speakerQueued = Number(speaker.value) / 100; speakerHold = Date.now() + 2500; void sendSpeaker();
   };
+  speaker.onchange = () => { speakerEditing = false; speakerHold = Date.now() + 2500; };
   listenButton.onclick = () => {
     listening = !listening; notice = ''; out.muted = !listening;
     if (listening) { clearTimeout(idle); out.play().catch(() => {}); void open(voice?.send ?? false); }
