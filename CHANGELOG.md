@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 — 2026-12-07
+
+- Set the listening volume with a slider under Listen. The browser remembers it.
+
 ## 1.3.0 — 2026-12-06
 
 - Listen to a camera and hold to talk back from the single-camera view. Both directions stay off until they are switched on in the camera app, and only one viewer can talk at a time.

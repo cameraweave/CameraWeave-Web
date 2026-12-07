@@ -19,7 +19,7 @@ async function load() {
 // Live audio with the open camera: listen to it, and push-to-talk. The browser connects to the
 // camera directly; this server relays signaling. Microphone access needs this page on HTTPS or localhost.
 const cameraAudio = (() => {
-  const panel = $('audio-controls'), listenButton = $('listen'), talkButton = $('talk'), note = $('audio-state'), out = $('audio-out');
+  const panel = $('audio-controls'), listenButton = $('listen'), talkButton = $('talk'), note = $('audio-state'), out = $('audio-out'), volumeControl = $('volume-control'), volume = $('volume');
   const canTalk = !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
   let camera = null, allowed = null, listening = false, held = false, talking = false, voice = null, mic = null;
   let renew = null, idle = null, retry = null, keepAlive = null, notice = '';
@@ -29,6 +29,7 @@ const cameraAudio = (() => {
     if (!show) return;
     listenButton.hidden = !allowed.listen;
     listenButton.setAttribute('aria-pressed', String(listening));
+    volumeControl.hidden = !allowed.listen;
     talkButton.hidden = !allowed.talk;
     talkButton.disabled = !canTalk;
     talkButton.classList.toggle('active', talking);
@@ -123,6 +124,13 @@ const cameraAudio = (() => {
     if (talking) void talk(false);
     talking = false; render(); closeWhenIdle();
   }
+  // Listening volume on this browser, 0–100 % of the system volume, remembered between visits.
+  try { const saved = localStorage.getItem('camweaveVolume'); if (saved !== null && Number(saved) >= 0 && Number(saved) <= 1) out.volume = Number(saved); } catch {}
+  volume.value = String(Math.round(out.volume * 100));
+  volume.oninput = () => {
+    out.volume = Math.min(1, Math.max(0, Number(volume.value) / 100));
+    try { localStorage.setItem('camweaveVolume', String(out.volume)); } catch {}
+  };
   listenButton.onclick = () => {
     listening = !listening; notice = ''; out.muted = !listening;
     if (listening) { clearTimeout(idle); out.play().catch(() => {}); void open(voice?.send ?? false); }
