@@ -20,8 +20,9 @@ async function load() {
 // camera directly; this server relays signaling. Microphone access needs this page on HTTPS or localhost.
 const cameraAudio = (() => {
   const panel = $('audio-controls'), listenButton = $('listen'), talkButton = $('talk'), note = $('audio-state'), out = $('audio-out'), volumeControl = $('volume-control'), volume = $('volume');
+  const speakerControl = $('speaker-volume-control'), speaker = $('speaker-volume'), speakerValue = $('speaker-volume-value');
   const canTalk = !!(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
-  let camera = null, allowed = null, listening = false, held = false, talking = false, voice = null, mic = null;
+  let camera = null, allowed = null, controls = true, speakerEditing = false, listening = false, held = false, talking = false, voice = null, mic = null;
   let renew = null, idle = null, retry = null, keepAlive = null, notice = '';
   function render() {
     const show = !!camera && !!allowed && (allowed.listen || allowed.talk);
@@ -31,6 +32,15 @@ const cameraAudio = (() => {
     listenButton.setAttribute('aria-pressed', String(listening));
     volumeControl.hidden = !allowed.listen;
     talkButton.hidden = !allowed.talk;
+    // Talk-back volume on the camera's speaker: any viewer may set it, even one that cannot talk here.
+    const range = Array.isArray(allowed.volumeRange) && typeof allowed.volume === 'number' ? allowed.volumeRange : null;
+    speakerControl.hidden = !allowed.talk || !range;
+    if (range) {
+      speaker.min = String(Math.round(range[0] * 100)); speaker.max = String(Math.round(range[1] * 100));
+      if (!speakerEditing) speaker.value = String(Math.round(allowed.volume * 100));
+      speakerValue.textContent = speaker.value + '%';
+      speaker.disabled = !controls;
+    }
     talkButton.disabled = !canTalk;
     talkButton.classList.toggle('active', talking);
     talkButton.textContent = talking ? 'Talking…' : 'Hold to talk';
@@ -131,6 +141,14 @@ const cameraAudio = (() => {
     out.volume = Math.min(1, Math.max(0, Number(volume.value) / 100));
     try { localStorage.setItem('camweaveVolume', String(out.volume)); } catch {}
   };
+  speaker.oninput = () => { speakerEditing = true; speakerValue.textContent = speaker.value + '%'; };
+  speaker.onchange = async () => {
+    speakerEditing = false;
+    if (!camera || !allowed?.talk || !controls) return;
+    const level = Number(speaker.value) / 100; allowed.volume = level;
+    try { await api(`cameras/${camera.id}/volume`, 'POST', {level}); }
+    catch (error) { if (error.status === 403) { controls = false; notice = error.message; render(); } }
+  };
   listenButton.onclick = () => {
     listening = !listening; notice = ''; out.muted = !listening;
     if (listening) { clearTimeout(idle); out.play().catch(() => {}); void open(voice?.send ?? false); }
@@ -147,6 +165,7 @@ const cameraAudio = (() => {
       if (camera?.id !== target?.id) this.stop();
       camera = target;
       allowed = status && status.streaming !== false && status.audio ? status.audio : null;
+      controls = status?.remoteControlsAllowed !== false;
       if (listening && !allowed?.listen) { listening = false; out.muted = true; closeWhenIdle(); }
       if (held && !allowed?.talk) end();
       if (!allowed && voice && !held) close();

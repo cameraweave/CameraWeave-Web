@@ -62,6 +62,12 @@ function cameraStatus(data) {
   if (data.audio && typeof data.audio.listen === 'boolean' && typeof data.audio.talk === 'boolean') {
     status.audio = {listen: data.audio.listen, talk: data.audio.talk, talking: data.audio.talking === true,
       listeners: Number.isInteger(data.audio.listeners) && data.audio.listeners >= 0 ? data.audio.listeners : 0};
+    const range = data.audio.volumeRange;
+    if (Number.isFinite(data.audio.volume) && Array.isArray(range) && range.length === 2 &&
+        range.every(Number.isFinite) && range[0] > 0 && range[0] < range[1] && range[1] <= 10) {
+      status.audio.volume = data.audio.volume;
+      status.audio.volumeRange = [range[0], range[1]];
+    }
   }
   return status;
 }
@@ -219,7 +225,7 @@ export async function createApp(options) {
           return [...current, {id, name: input.name.trim(), url}];
         }); return json(res, 201, {id});
       }
-      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|webrtc|audio|talk))?$/);
+      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|volume|webrtc|audio|talk))?$/);
       if (!match) throw fail(404, 'Not found.');
       const camera = cameras.find(c => c.id === match[1]); if (!camera) throw fail(404, 'Camera not found.');
       if (!match[2] && req.method === 'DELETE') {
@@ -257,7 +263,7 @@ export async function createApp(options) {
         }
         peer.lastSeen = Date.now();
       }
-      if (!(req.method === 'GET' && ['status', 'stream'].includes(endpoint) || req.method === 'POST' && ['settings', 'exposure'].includes(endpoint))) throw fail(405, 'Method not allowed.');
+      if (!(req.method === 'GET' && ['status', 'stream'].includes(endpoint) || req.method === 'POST' && ['settings', 'exposure', 'volume'].includes(endpoint))) throw fail(405, 'Method not allowed.');
       let query;
       if (req.method === 'POST') {
         const input = await body(req);
@@ -268,6 +274,10 @@ export async function createApp(options) {
             if (!validLens(input.lens)) throw fail(400, 'Invalid camera lens.');
             query.lens = input.lens;
           }
+        } else if (endpoint === 'volume') {
+          // Talk-back volume on the camera's speaker; the camera checks its own range.
+          if (!Number.isFinite(input.level) || input.level <= 0 || input.level > 10) throw fail(400, 'Invalid volume.');
+          query = {level: String(Math.round(input.level * 100) / 100)};
         } else {
           if (!['auto', 'manual'].includes(input.mode) || input.mode === 'manual' && (!Number.isFinite(input.iso) || input.iso <= 0 || input.iso > 10000000)) throw fail(400, 'Invalid ISO.');
           query = input.mode === 'auto' ? {mode: 'auto'} : {mode: 'manual', iso: input.iso};

@@ -85,6 +85,12 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
     }
     if(req.method==='POST'){
       assert.equal(req.headers['x-camera-control'],'1');
+      if(u.pathname.endsWith('/volume')){
+        const level=Number(u.searchParams.get('level'));
+        if(!audio.talk){res.writeHead(403);return res.end();}
+        if(!(level>=0.25&&level<=2.5)){res.writeHead(400);return res.end();}
+        audio.volume=level;res.writeHead(202);return res.end();
+      }
       if(u.pathname.endsWith('/settings')){
         const target = u.searchParams.get('lens') ?? lens;
         const q = Number(u.searchParams.get('quality')), f = Number(u.searchParams.get('fps'));
@@ -188,6 +194,15 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   assert.equal((await call(basePath+'/talk','POST',{peer:voices[1],on:true})).status,403);
   audio.listen=false;
   assert.equal((await openAudio()).status,403);
+  audio={listen:true,talk:true};
+  audio={listen:true,talk:true,volume:1,volumeRange:[0.25,2.5]};
+  assert.deepEqual((await (await call(basePath+'/status')).json()).audio,{listen:true,talk:true,talking:false,listeners:2,volume:1,volumeRange:[0.25,2.5]});
+  assert.equal((await call(basePath+'/volume','POST',{level:'x'})).status,400);
+  assert.equal((await call(basePath+'/volume','POST',{level:1.5})).status,202);
+  assert.equal((await (await call(basePath+'/status')).json()).audio.volume,1.5);
+  assert.equal((await call(basePath+'/volume','POST',{level:5})).status,502,'the camera rejects levels outside its range');
+  audio.talk=false;
+  assert.equal((await call(basePath+'/volume','POST',{level:1})).status,403);
   audio={listen:true,talk:true};
   assert.equal((await call(basePath+'/webrtc?peer='+voices[0],'DELETE')).status,410);
   assert.equal((await call(basePath+'/audio?peer='+active[0],'DELETE')).status,410);

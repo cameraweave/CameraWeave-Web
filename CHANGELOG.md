@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3 — 2026-12-07
+
+- Set how loud your voice plays on the camera: a Talk-back volume slider (25–250 %) appears under Hold to talk when the camera allows talk-back and remote controls. It changes the camera's own setting, so every viewer sees the same value. Needs a camera app that reports it (iPhone, Mac and Android builds from 2026-12-07 on).
+
 ## 1.3.2 — 2026-12-07
 
 - The project moved to github.com/cameraweave/CameraWeave-Web. Images are now published as `ghcr.io/cameraweave/cameraweave-web`; change the `image:` line in your Compose file to keep getting updates.
