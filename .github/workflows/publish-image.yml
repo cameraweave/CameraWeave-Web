@@ -42,8 +42,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |
-            ghcr.io/camweave-project/camweave-web:${{ steps.version.outputs.value }}
-            ghcr.io/camweave-project/camweave-web:latest
+            ghcr.io/cameraweave/cameraweave-web:${{ steps.version.outputs.value }}
+            ghcr.io/cameraweave/cameraweave-web:latest
           labels: |
             org.opencontainers.image.version=${{ steps.version.outputs.value }}
             org.opencontainers.image.revision=${{ github.sha }}

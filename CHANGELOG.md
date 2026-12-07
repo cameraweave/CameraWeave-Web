@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2 — 2026-12-07
+
+- The project moved to github.com/cameraweave/CameraWeave-Web. Images are now published as `ghcr.io/cameraweave/cameraweave-web`; change the `image:` line in your Compose file to keep getting updates.
+
 ## 1.3.1 — 2026-12-07
 
 - Set the listening volume with a slider under Listen. The browser remembers it.

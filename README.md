@@ -16,13 +16,13 @@ Keep the iPhone camera app open in the foreground. Locking the phone or backgrou
 
 ## Recommended: Docker Compose
 
-Prebuilt images are published at `ghcr.io/camweave-project/camweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.2.0`; no local build or Node.js installation is needed.
+Prebuilt images are published at `ghcr.io/cameraweave/cameraweave-web` for **linux/amd64** and **linux/arm64**. Public pulls need no GitHub login. The default Compose file pins version `1.3.2`; no local build or Node.js installation is needed.
 
 ```sh
-mkdir camweave-web
-cd camweave-web
-curl -fsSLO https://raw.githubusercontent.com/camweave-project/camweave-web/v1.2.0/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/camweave-project/camweave-web/v1.2.0/.env.example -o .env
+mkdir cameraweave-web
+cd cameraweave-web
+curl -fsSLO https://raw.githubusercontent.com/cameraweave/CameraWeave-Web/v1.3.2/compose.yaml
+curl -fsSL https://raw.githubusercontent.com/cameraweave/CameraWeave-Web/v1.3.2/.env.example -o .env
 ```
 
 Edit `.env` before starting:
@@ -47,15 +47,15 @@ After changing `.env`, run `docker compose up -d` to recreate the service with t
 Requires Node.js 24+; useful for development or when the VPN-connected host has routes Docker cannot use.
 
 ```sh
-git clone https://github.com/camweave-project/camweave-web.git
-cd camweave-web
+git clone https://github.com/cameraweave/CameraWeave-Web.git
+cd cameraweave-web
 cp .env.example .env
 # Configure .env as described above.
 npm ci --omit=dev
 npm start
 ```
 
-To build your own container, run `docker build -t camweave-web:local .` and replace the `image:` value in Compose with `camweave-web:local`.
+To build your own container, run `docker build -t cameraweave-web:local .` and replace the `image:` value in Compose with `cameraweave-web:local`.
 
 ## Watch from another device or deploy on a VPS
 
