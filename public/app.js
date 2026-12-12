@@ -30,7 +30,7 @@ const cameraAudio = (() => {
     if (!show) return;
     listenButton.hidden = !allowed.listen;
     listenButton.setAttribute('aria-pressed', String(listening));
-    volumeControl.hidden = !allowed.listen;
+    volumeControl.hidden = !allowed.listen || !listening;
     talkButton.hidden = !allowed.talk;
     // Talk-back volume on the camera's speaker: any viewer may set it, even one that cannot talk here.
     const range = Array.isArray(allowed.volumeRange) && typeof allowed.volume === 'number' ? allowed.volumeRange : null;

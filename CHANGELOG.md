@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.5 — 2026-12-12
+
+- The listen Volume slider only shows while Listen is on.
+
 ## 1.3.4 — 2026-12-07
 
 - The talk-back slider is now called Camera volume, and the camera follows it live while you drag instead of only after you let go. It no longer jumps back to the old value right after release.
