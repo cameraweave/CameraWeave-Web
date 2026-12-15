@@ -330,7 +330,7 @@ function showState(data, initialize) {
   const valid=validExposure(data.exposure);$('iso-controls').hidden=!valid;$('iso-unavailable').hidden=!!valid;
   if(valid){const e=data.exposure;$('mode').options[1].disabled=!e.supported;
     if(!isoEdited){$('mode').value=e.automatic?'auto':'manual';const iso=e.automatic?e.iso:e.selectedISO;$('iso').value=e.maximum===e.minimum?0:Math.log(Math.min(e.maximum,Math.max(e.minimum,iso))/e.minimum)/Math.log(e.maximum/e.minimum);}
-    $('iso').disabled=!e.supported||e.minimum===e.maximum;$('exposure-reading').textContent=`Actual ISO ${Math.round(e.iso)} · ${(e.seconds*1000).toFixed(1)} ms · Range ${Math.round(e.minimum)}–${Math.round(e.maximum)}`;isoUI();}
+    $('iso').disabled=!e.supported||e.minimum===e.maximum;isoUI();}
   updateControlAccess();
 }
 function openCamera(camera) {
