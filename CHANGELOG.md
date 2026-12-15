@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.6 — 2026-12-15
+
+- Each camera's battery shows as a small icon with its level on the camera cards and the camera page, with a bolt while charging (cameras on iPhone 1.5.5 (101), Android 0.11.17, or a Mac with a battery).
+
 ## 1.3.5 — 2026-12-12
 
 - The listen Volume slider only shows while Listen is on.

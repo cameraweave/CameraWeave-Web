@@ -182,6 +182,25 @@ const cameraAudio = (() => {
   };
 })();
 
+// The camera device's battery: a small icon and the percentage, with a bolt while charging.
+function batteryTag(status) {
+  const b = status?.battery;
+  const level = b && Number.isInteger(b.level) && b.level >= 0 && b.level <= 100 ? b.level : null;
+  if (level === null) return null;
+  const charging = b.charging === true, color = charging ? '#34a853' : level <= 20 ? '#c42b1c' : 'currentColor';
+  const fill = Math.max(1.2, 17.4 * level / 100).toFixed(1);
+  const tag = document.createElement('span');
+  tag.className = 'battery';
+  tag.setAttribute('role', 'img');
+  const label = `Battery ${level}%` + (charging ? ' · Charging' : '');
+  tag.setAttribute('aria-label', label);
+  tag.title = label;
+  tag.innerHTML = `<svg viewBox="0 0 ${charging ? 31 : 25} 14" aria-hidden="true"><rect x=".7" y="1.7" width="20.6" height="10.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="22.4" y="5" width="1.8" height="4" rx=".8" fill="currentColor"/>` +
+    (level > 0 ? `<rect x="2.3" y="3.3" width="${fill}" height="7.4" rx="1.3" fill="${color}"/>` : '') +
+    (charging ? `<path d="M29.5 .5 25.6 7.8h2.6l-1.4 5.7 3.8-7.7H28Z" fill="${color}"/>` : '') + `</svg><span>${level}%</span>`;
+  return tag;
+}
+
 const tiles = new Map();
 const playing = new Map();
 const starting = new Map();
@@ -216,8 +235,13 @@ function observeFeeds() {
             showState(data, state === null);
             cameraAudio.sync(data, camera);
             $('settings').hidden = false;
-            $('detail-status').textContent = camera.host;
-          } : undefined;
+            const battery = batteryTag(data);
+            $('detail-status').replaceChildren(camera.host, ...(battery ? [battery] : []));
+          } : data => {
+            const slot = target.parentElement?.querySelector('.battery-slot');
+            const battery = batteryTag(data);
+            slot?.replaceChildren(...(battery ? [battery] : []));
+          };
           playing.set(target, cameraFeed(camera, target, {preview: target !== detail, onStatus}));
         }, 150));
       }
@@ -251,6 +275,9 @@ function render() {
     name.textContent = camera.name;
     const host = document.createElement('span');
     host.textContent = camera.host + ' ↗';
+    const battery = document.createElement('span');
+    battery.className = 'battery-slot';
+    host.append(battery);
     info.append(name, host);
     card.append(picture, info);
     card.onclick = () => openCamera(camera);

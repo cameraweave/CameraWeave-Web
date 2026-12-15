@@ -58,6 +58,10 @@ function cameraStatus(data) {
   if (data.lenses) status.lenses = Object.fromEntries(Object.entries(data.lenses)
     .filter(([key, value]) => validLens(key) && value?.frameRatesByQuality)
     .map(([key, value]) => [key, capabilities(value)]));
+  // The camera device's battery for the viewer's small battery icon (computers without one omit it).
+  if (data.battery && Number.isInteger(data.battery.level) && data.battery.level >= 0 && data.battery.level <= 100) {
+    status.battery = {level: data.battery.level, charging: data.battery.charging === true};
+  }
   if (data.exposure) status.exposure = pick(data.exposure, ['iso','selectedISO','minimum','maximum','seconds','automatic','supported']);
   if (data.audio && typeof data.audio.listen === 'boolean' && typeof data.audio.talk === 'boolean') {
     status.audio = {listen: data.audio.listen, talk: data.audio.talk, talking: data.audio.talking === true,

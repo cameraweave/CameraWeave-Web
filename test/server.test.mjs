@@ -100,7 +100,7 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
       else {automatic=u.searchParams.get('mode')==='auto';iso=automatic?80:Number(u.searchParams.get('iso'));}
       res.writeHead(202);return res.end();
     }
-    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',audio:{...audio,talking:talker!==null,listeners:audioPeers.size,secret:'x'},exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',battery:{level:64,charging:true,cells:3},audio:{...audio,talking:talker!==null,listeners:audioPeers.size,secret:'x'},exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
   });
   await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
   const base='http://127.0.0.1:18087', password='test-password-not-for-production';
@@ -119,7 +119,7 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   const list=await (await call('/api/cameras')).json();assert.equal(list.length,1);assert.equal(list[0].name,'Garden');assert.ok(!JSON.stringify(list).includes('test-only-code'));
   assert.equal((await call('/api/cameras','POST',{name:'Duplicate',url})).status,409);
   assert.equal(JSON.parse(await readFile(join(directory,'cameras.json'),'utf8'))[0].url,url);assert.equal((await stat(join(directory,'cameras.json'))).mode&0o777,0o600);
-  let status=await (await call(`/api/cameras/${id}/status`)).json();assert.equal(status.quality,720);assert.equal(status.privateField,undefined);
+  let status=await (await call(`/api/cameras/${id}/status`)).json();assert.equal(status.quality,720);assert.equal(status.privateField,undefined);assert.deepEqual(status.battery,{level:64,charging:true});
   assert.equal((await call(`/api/cameras/${id}/settings`,'POST',{quality:1080,fps:5})).status,202);
   assert.equal((await call(`/api/cameras/${id}/exposure`,'POST',{mode:'manual',iso:1200})).status,202);
   status=await (await call(`/api/cameras/${id}/status`)).json();assert.equal(status.quality,1080);assert.equal(status.fps,5);assert.equal(status.exposure.iso,1200);assert.equal(status.exposure.seconds,1/120);
