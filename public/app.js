@@ -187,17 +187,17 @@ function batteryTag(status) {
   const b = status?.battery;
   const level = b && Number.isInteger(b.level) && b.level >= 0 && b.level <= 100 ? b.level : null;
   if (level === null) return null;
-  const charging = b.charging === true, color = charging ? '#34a853' : level <= 20 ? '#c42b1c' : 'currentColor';
-  const fill = Math.max(1.2, 17.4 * level / 100).toFixed(1);
+  const charging = b.charging === true, low = !charging && level <= 20, tone = low ? '#c42b1c' : 'currentColor';
   const tag = document.createElement('span');
   tag.className = 'battery';
   tag.setAttribute('role', 'img');
   const label = `Battery ${level}%` + (charging ? ' · Charging' : '');
   tag.setAttribute('aria-label', label);
   tag.title = label;
-  tag.innerHTML = `<svg viewBox="0 0 ${charging ? 31 : 25} 14" aria-hidden="true"><rect x=".7" y="1.7" width="20.6" height="10.6" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><rect x="22.4" y="5" width="1.8" height="4" rx=".8" fill="currentColor"/>` +
-    (level > 0 ? `<rect x="2.3" y="3.3" width="${fill}" height="7.4" rx="1.3" fill="${color}"/>` : '') +
-    (charging ? `<path d="M29.5 .5 25.6 7.8h2.6l-1.4 5.7 3.8-7.7H28Z" fill="${color}"/>` : '') + `</svg><span>${level}%</span>`;
+  // Charging: a full green battery with a bolt. Otherwise the percentage inside the battery, red at 20 % or less.
+  tag.innerHTML = `<svg viewBox="0 0 29 13" aria-hidden="true"><rect x=".6" y=".6" width="25" height="11.8" rx="3.4" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="26.6" y="4" width="1.8" height="5" rx=".8" fill="currentColor"/>` +
+    (charging ? `<rect x="2" y="2" width="22" height="9" rx="2.2" fill="#34a853"/><path d="M14.2 2.6 9.6 7.2h3l-1 3.6 4.8-4.8h-3Z" fill="#fff"/>`
+      : `<rect x="2" y="2" width="${Math.max(1.5, 22 * level / 100).toFixed(1)}" height="9" rx="2.2" fill="${tone}" fill-opacity=".28"/><text x="13" y="9.6" text-anchor="middle" font-size="8.6" font-weight="700" font-family="system-ui,-apple-system,sans-serif" fill="${tone}">${level}</text>`) + `</svg>`;
   return tag;
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.7 — 2026-12-15
+
+- Simpler battery icon: the percentage is written inside the battery when the camera is unplugged (red at 20 % or less); while charging it shows a green battery with a bolt.
+
 ## 1.3.6 — 2026-12-15
 
 - Each camera's battery shows as a small icon with its level on the camera cards and the camera page, with a bolt while charging (cameras on iPhone 1.5.5 (101), Android 0.11.17, or a Mac with a battery).
