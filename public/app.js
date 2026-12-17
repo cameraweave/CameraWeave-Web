@@ -240,7 +240,15 @@ function observeFeeds() {
           } : data => {
             const slot = target.parentElement?.querySelector('.battery-slot');
             const battery = batteryTag(data);
-            slot?.replaceChildren(...(battery ? [battery] : []));
+            const badges = [];
+            if (data?.recording === true) {
+              const rec = document.createElement('span');
+              rec.className = 'rec';
+              rec.textContent = '● REC';
+              badges.push(rec);
+            }
+            if (battery) badges.push(battery);
+            slot?.replaceChildren(...badges);
           };
           playing.set(target, cameraFeed(camera, target, {preview: target !== detail, onStatus}));
         }, 150));
@@ -271,14 +279,25 @@ function render() {
     picture.className = 'feed';
     const info = document.createElement('div');
     info.className = 'info';
+    // Name on its own line, cut with "…"; the address, REC and battery on the line below, so
+    // every card in a row is the same height (same as the apps, 2026-12-17).
+    const title = document.createElement('div');
+    title.className = 'row';
     const name = document.createElement('strong');
     name.textContent = camera.name;
+    name.title = camera.name;
+    const arrow = document.createElement('span');
+    arrow.textContent = '↗';
+    title.append(name, arrow);
+    const line = document.createElement('div');
+    line.className = 'row';
     const host = document.createElement('span');
-    host.textContent = camera.host + ' ↗';
+    host.className = 'host';
+    host.textContent = camera.host;
     const battery = document.createElement('span');
     battery.className = 'battery-slot';
-    host.append(battery);
-    info.append(name, host);
+    line.append(host, battery);
+    info.append(title, line);
     card.append(picture, info);
     card.onclick = () => openCamera(camera);
     $('grid').append(card);

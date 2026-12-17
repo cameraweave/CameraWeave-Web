@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.8 — 2026-12-17
+
+- Camera cards: the name stays on one line (ending in "…" when too long), so cards in a row are the same height; the address, a red "● REC" while the camera records, and the battery sit on the line below.
+- The camera page no longer shows the live ISO/shutter readout under the ISO control.
+
 ## 1.3.7 — 2026-12-15
 
 - Simpler battery icon: the percentage is written inside the battery when the camera is unplugged (red at 20 % or less); while charging it shows a green battery with a bolt.
