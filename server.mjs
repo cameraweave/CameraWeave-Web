@@ -39,6 +39,7 @@ const peerID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 function pick(object, fields) {
   return Object.fromEntries(fields.filter(key => object?.[key] !== undefined).map(key => [key, object[key]]));
 }
+const validZoom = value => Number.isFinite(value) && value > 0 && value < 1000;
 function capabilities(value) {
   const frameRatesByQuality = {};
   for (const [quality, rates] of Object.entries(value?.frameRatesByQuality ?? {})) {
@@ -47,6 +48,11 @@ function capabilities(value) {
     }
   }
   const result = {frameRatesByQuality};
+  // Zoom steps of a phone camera's own lenses, e.g. 0.5, 1, 2.
+  if (Array.isArray(value?.zoomSteps)) {
+    const steps = value.zoomSteps.filter(validZoom).slice(0, 8);
+    if (steps.length > 1) result.zoomSteps = steps;
+  }
   if (value?.camera) result.camera = pick(value.camera, ['name', 'width', 'height', 'maximumFPS']);
   return result;
 }
@@ -62,6 +68,7 @@ function cameraStatus(data) {
   if (data.battery && Number.isInteger(data.battery.level) && data.battery.level >= 0 && data.battery.level <= 100) {
     status.battery = {level: data.battery.level, charging: data.battery.charging === true};
   }
+  if (validZoom(data.zoom)) status.zoom = data.zoom;
   if (data.exposure) status.exposure = pick(data.exposure, ['iso','selectedISO','minimum','maximum','seconds','automatic','supported']);
   if (data.audio && typeof data.audio.listen === 'boolean' && typeof data.audio.talk === 'boolean') {
     status.audio = {listen: data.audio.listen, talk: data.audio.talk, talking: data.audio.talking === true,
@@ -229,7 +236,7 @@ export async function createApp(options) {
           return [...current, {id, name: input.name.trim(), url}];
         }); return json(res, 201, {id});
       }
-      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|volume|webrtc|audio|talk))?$/);
+      const match = path.match(/^\/api\/cameras\/([a-f0-9-]+)(?:\/(status|stream|settings|exposure|zoom|volume|webrtc|audio|talk))?$/);
       if (!match) throw fail(404, 'Not found.');
       const camera = cameras.find(c => c.id === match[1]); if (!camera) throw fail(404, 'Camera not found.');
       if (!match[2] && req.method === 'DELETE') {
@@ -267,7 +274,7 @@ export async function createApp(options) {
         }
         peer.lastSeen = Date.now();
       }
-      if (!(req.method === 'GET' && ['status', 'stream'].includes(endpoint) || req.method === 'POST' && ['settings', 'exposure', 'volume'].includes(endpoint))) throw fail(405, 'Method not allowed.');
+      if (!(req.method === 'GET' && ['status', 'stream'].includes(endpoint) || req.method === 'POST' && ['settings', 'exposure', 'zoom', 'volume'].includes(endpoint))) throw fail(405, 'Method not allowed.');
       let query;
       if (req.method === 'POST') {
         const input = await body(req);
@@ -278,6 +285,12 @@ export async function createApp(options) {
             if (!validLens(input.lens)) throw fail(400, 'Invalid camera lens.');
             query.lens = input.lens;
           }
+        } else if (endpoint === 'zoom') {
+          // The camera accepts only its own listed steps, for its current session and lens.
+          if (!validZoom(input.value) || typeof input.session !== 'string' || !input.session || input.session.length > 100 ||
+              input.lens !== undefined && !validLens(input.lens)) throw fail(400, 'Invalid zoom.');
+          query = {session: input.session, value: String(input.value)};
+          if (input.lens !== undefined) query.lens = input.lens;
         } else if (endpoint === 'volume') {
           // Talk-back volume on the camera's speaker; the camera checks its own range.
           if (!Number.isFinite(input.level) || input.level <= 0 || input.level > 10) throw fail(400, 'Invalid volume.');
@@ -297,6 +310,8 @@ export async function createApp(options) {
           incoming.destroy();
           if (req.method === 'POST' && incoming.statusCode === 403) throw fail(403, 'Remote controls disabled by camera.');
           if (endpoint === 'settings' && incoming.statusCode === 400) throw fail(400, 'Camera does not support these settings.');
+          if (endpoint === 'zoom' && incoming.statusCode === 400) throw fail(400, 'Camera does not support this zoom.');
+          if (endpoint === 'zoom' && incoming.statusCode === 409) throw fail(409, 'Camera settings changed. Try again.');
           throw fail(502, 'Camera refused the request. Check its viewing link and connection.');
         }
         if (endpoint === 'stream') {

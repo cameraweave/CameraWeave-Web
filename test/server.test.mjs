@@ -21,6 +21,8 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   const rear = {frameRatesByQuality: {720:[5,10,30,60], 1080:[5,30], 2160:[5,10,15]}};
   const front = {frameRatesByQuality: {720:[10,30], 1080:[5,30]}, camera:{name:'Front',width:1920,height:1080,maximumFPS:30}};
   const lenses = {rear,front,external:{frameRatesByQuality:{1440:[25,50]}}};
+  rear.zoomSteps = [0.5, 1, 2, 'x', -1];
+  let zoom = 1;
   let lens = 'rear', codecAccepted = true;
   const peers = new Set();
   let holdStreams = false;
@@ -91,6 +93,12 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
         if(!(level>=0.25&&level<=2.5)){res.writeHead(400);return res.end();}
         audio.volume=level;res.writeHead(202);return res.end();
       }
+      if(u.pathname.endsWith('/zoom')){
+        const value=Number(u.searchParams.get('value'));
+        if(u.searchParams.get('session')!=='fixture'||u.searchParams.get('lens')!==lens){res.writeHead(409);return res.end();}
+        if(![0.5,1,2].includes(value)){res.writeHead(400);return res.end();}
+        zoom=value;res.writeHead(202);return res.end();
+      }
       if(u.pathname.endsWith('/settings')){
         const target = u.searchParams.get('lens') ?? lens;
         const q = Number(u.searchParams.get('quality')), f = Number(u.searchParams.get('fps'));
@@ -100,7 +108,7 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
       else {automatic=u.searchParams.get('mode')==='auto';iso=automatic?80:Number(u.searchParams.get('iso'));}
       res.writeHead(202);return res.end();
     }
-    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,frames:1,frameAge:0,privateField:'never-forward',battery:{level:64,charging:true,cells:3},audio:{...audio,talking:talker!==null,listeners:audioPeers.size,secret:'x'},exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
+    res.setHeader('Content-Type','application/json');res.end(JSON.stringify({quality,fps,lens,lenses,capabilities:lenses[lens],supportedFPS:lenses[lens].frameRatesByQuality[quality],browserVideo:'hevc',nativeStreamAvailable:quality!==2160,streaming:true,remoteControlsAllowed:true,session:'fixture',viewers:0,zoom,frames:1,frameAge:0,privateField:'never-forward',battery:{level:64,charging:true,cells:3},audio:{...audio,talking:talker!==null,listeners:audioPeers.size,secret:'x'},exposure:{iso,selectedISO:iso,minimum:33,maximum:4125,automatic,supported:true,seconds:1/120}}));
   });
   await new Promise(r=>fixture.listen(0,'127.0.0.1',r));
   const base='http://127.0.0.1:18087', password='test-password-not-for-production';
@@ -123,8 +131,18 @@ test('authenticated camera lifecycle, controls, streams and boundaries',async t=
   assert.equal((await call(`/api/cameras/${id}/settings`,'POST',{quality:1080,fps:5})).status,202);
   assert.equal((await call(`/api/cameras/${id}/exposure`,'POST',{mode:'manual',iso:1200})).status,202);
   status=await (await call(`/api/cameras/${id}/status`)).json();assert.equal(status.quality,1080);assert.equal(status.fps,5);assert.equal(status.exposure.iso,1200);assert.equal(status.exposure.seconds,1/120);
-  assert.deepEqual(status.lenses, lenses);
-  assert.deepEqual(status.capabilities, rear);
+  assert.deepEqual(status.lenses, {...lenses, rear: {...rear, zoomSteps: [0.5, 1, 2]}});
+  // Only valid zoom steps pass through; the camera decides which value and session are current.
+  assert.deepEqual(status.capabilities, {...rear, zoomSteps: [0.5, 1, 2]});
+  assert.equal(status.zoom, 1);
+  const zoomTo=(data,extra)=>call(`/api/cameras/${id}/zoom`,'POST',data,extra);
+  assert.equal((await zoomTo({session:'fixture',lens:'rear',value:0.5})).status,202);
+  assert.equal((await (await call(`/api/cameras/${id}/status`)).json()).zoom,0.5);
+  assert.equal((await zoomTo({session:'fixture',lens:'rear',value:3})).status,400);
+  assert.equal((await zoomTo({session:'fixture',lens:'rear',value:'1&x=2'})).status,400);
+  assert.equal((await zoomTo({session:'old',lens:'rear',value:1})).status,409);
+  assert.equal((await zoomTo({lens:'rear',value:1})).status,400);
+  assert.equal((await zoomTo({session:'fixture',lens:'rear',value:1},{'X-Camweave-Control':''})).status,403);
   assert.equal(status.browserVideo, 'hevc');
   const basePath = '/api/cameras/' + id;
   assert.equal((await call(basePath+'/settings','POST',{lens:'external',quality:1440,fps:25})).status,202);

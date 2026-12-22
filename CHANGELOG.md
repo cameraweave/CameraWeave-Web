@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.0 — 2026-12-21
+
+- Switch a phone camera's lens zoom (for example 0.5× / 1× / 2×) from the camera page. The steps come from the phone's own lenses; cameras that don't report them show no buttons.
+
 ## 1.3.8 — 2026-12-17
 
 - Camera cards: the name stays on one line (ending in "…" when too long), so cards in a row are the same height; the address, a red "● REC" while the camera records, and the battery sit on the line below.

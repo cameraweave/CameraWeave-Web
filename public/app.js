@@ -201,6 +201,49 @@ function batteryTag(status) {
   return tag;
 }
 
+// Zoom steps of a phone camera's own lenses (0.5× / 1× / 2×), over the picture like in its camera app.
+const cameraZoom = (() => {
+  const panel = $('zoom-steps');
+  const label = value => (Number.isInteger(value) ? value : value.toFixed(1)) + '×';
+  let camera = null, status = null, busy = false, key = '';
+  function render() {
+    const steps = status?.capabilities?.zoomSteps ?? [];
+    panel.hidden = steps.length < 2 || status.streaming === false || status.remoteControlsAllowed === false ||
+      !Number.isFinite(status.zoom) || !status.session;
+    if (panel.hidden) return;
+    // Rebuild only on a change, so a status update never swallows a click.
+    const next = JSON.stringify([steps, status.zoom, busy]);
+    if (next === key) return;
+    key = next;
+    panel.replaceChildren(...steps.map(value => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label(value);
+      button.setAttribute('aria-label', 'Zoom ' + label(value));
+      button.setAttribute('aria-pressed', String(Math.abs(value - status.zoom) < 0.05));
+      button.disabled = busy;
+      button.onclick = () => pick(value);
+      return button;
+    }));
+  }
+  async function pick(value) {
+    if (busy || !camera || !status || Math.abs(value - status.zoom) < 0.05) return;
+    const target = camera;
+    busy = true; render();
+    try {
+      const command = {session: status.session, value};
+      if (status.lens) command.lens = status.lens;
+      await api(`cameras/${target.id}/zoom`, 'POST', command);
+      if (camera?.id === target.id && status) status = {...status, zoom: value};
+    } catch (error) { if (camera?.id === target.id) $('apply-result').textContent = error.message; }
+    finally { busy = false; render(); }
+  }
+  return {
+    sync(data, target) { if (!busy || camera?.id !== target?.id) { camera = target; status = data; } render(); },
+    stop() { camera = null; status = null; render(); }
+  };
+})();
+
 const tiles = new Map();
 const playing = new Map();
 const starting = new Map();
@@ -234,6 +277,7 @@ function observeFeeds() {
             if (focused?.id !== camera.id || pending) return;
             showState(data, state === null);
             cameraAudio.sync(data, camera);
+            cameraZoom.sync(data, camera);
             $('settings').hidden = false;
             const battery = batteryTag(data);
             $('detail-status').replaceChildren(camera.host, ...(battery ? [battery] : []));
@@ -392,7 +436,7 @@ $('add-button').onclick=()=>{$('add-error').textContent='';$('add-form').reset()
 $('add-form').onsubmit=async event=>{event.preventDefault();try{await api('cameras','POST',{name:$('camera-name').value,url:$('camera-url').value});$('camera-url').value='';$('add-dialog').close();await load();}catch(e){$('add-error').textContent=e.message;}};
 $('remove').onclick=async()=>{if(pending||!focused||!confirm(`Remove “${focused.name}” from this server? You can add it again using its viewing link.`))return;try{await api(`cameras/${focused.id}`,'DELETE');$('detail').close();await load();}catch(e){$('apply-result').textContent=e.message;}};
 $('detail').addEventListener('cancel',e=>{if(pending)e.preventDefault();});
-$('detail').addEventListener('close',()=>{focused=null;cameraAudio.stop();stopStreams();observeFeeds();});
+$('detail').addEventListener('close',()=>{focused=null;cameraAudio.stop();cameraZoom.stop();stopStreams();observeFeeds();});
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{if(b.dataset.close==='detail'&&pending)return;$(b.dataset.close).close();});
 $('help-button').onclick = () => { stopStreams(); $('help').showModal(); };
 for (const id of ['help', 'add-dialog']) $(id).addEventListener('close', observeFeeds);
